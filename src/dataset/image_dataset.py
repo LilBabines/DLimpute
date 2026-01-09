@@ -1,108 +1,117 @@
-import os
 import lightning as L
 import torch
 import pandas as pd
-from PIL import Image
-from torchvision import transforms
+import os
 from tqdm.auto import tqdm
 
-class Classif_Reg_Dataset(torch.utils.data.Dataset):
+from torchvision.transforms import Compose, Resize, ToTensor, Normalize
 
-    def __init__(self, labels_data, dir_image_path, augment=None, use_cache=True, stage='train'):
+X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","total_weight",
+             "min_caudalpeduncle_width","max_fish_width","lower_jaw_length","mouth_width",
+             "min_caudalpeduncle_depth","max_body_depth","head_depth","standard_length",
+             "food_troph","growth_rate","rel_max_length","pectoral_fin_size","caudal_ped_ratio",
+             "body_length_unspecified","pectoral_fin_vert_pos","length_weight_coef_a",
+             "length_weight_coef_b","trophic","body_length_total_max","body_length_standard_max",
+             "oral_gape_pos","vertical_eye_pos","rel_eye_size","head_body_ratio","body_elongation"]
+
+excluded_columns = ['image_name','split','body_length','body_length_log10',]
+Y_column = ['order_idx','family_idx','genus_idx'] 
+
+
+class ImageX_TabularY_Dataset(torch.utils.data.Dataset):
+    def __init__(self, data_frame_path, dir_image_path, augment=None, stage='train'):
+
+        data_frame = pd.read_csv(data_frame_path)
+        data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
+    
+
+        self.data_frame = data_frame
         
-        self.metadata = pd.read_csv(labels_data)
+        features = self.data_frame[X_columns].values
+        self.features = torch.tensor(features, dtype=torch.float32)
+
         self.dir_image_path = dir_image_path
-        dirname_image = os.path.dirname(dir_image_path)
+        dirname_image = os.path.dirname(self.dir_image_path)
         
 
-        if use_cache:
-            print("Caching images into memory...")
-            if os.path.exists(os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt')):
-                self.cached_images = torch.load(os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt'))
-                print("Loaded cached images from disk.")
-            else:
-                self.cached_images = torch.zeros(len(self.metadata), 3, 224, 224)
+        # Cache images into memory
+        print("Caching images into memory...")
+        if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
 
-                for idx in tqdm(range(len(self.metadata))):
-                    img_name = self.metadata.iloc[idx]["image_name"].replace('.png', '.pt')
-                    img_path = os.path.join(self.dir_image_path, img_name)
-                    image = torch.load(img_path)
-                    self.cached_images[idx, ...] = image
-                print("Caching completed.")
-                torch.save(self.cached_images, os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt'))
- 
+            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
+            print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+        else:
+            self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
+
+            for idx in tqdm(range(len(self.data_frame))):
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+                print(image.min(), image.max())
+                self.cached_images[idx, ...] = image
+            print("Caching completed.")
+            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
+
         self.augment = augment
 
-        self.order_labels = torch.Tensor(self.metadata["order_idx"].values).long()
-        self.family_labels = torch.Tensor(self.metadata["family_idx"].values).long()
-        self.genus_labels = torch.Tensor(self.metadata["genus_idx"].values).long()
+        # self.targets_lengthlog10 = data_frame["body_length_log10"].values
+        order_idx = data_frame["order_idx"].values
+        family_idx = data_frame["family_idx"].values
+        genus_idx = data_frame["genus_idx"].values
 
-        self.labels_regression = torch.Tensor(self.metadata["body_length_log10"].values)
+        self.order_idx = torch.tensor(order_idx, dtype=torch.long)
+        self.family_idx = torch.tensor(family_idx, dtype=torch.long)
+        self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
 
+    
 
-    def __len__(self):
-        return len(self.metadata)
+    def __len__(self) -> int:
+        return len(self.data_frame)
 
-    def __getitem__(self, idx):
-        
-        if hasattr(self, 'cached_images'):
-            image = self.cached_images[idx]
-        else:
-            img_name = self.metadata.iloc[idx]["image_name"]
-            img_path = os.path.join(self.dir_image_path, img_name)
-            # image = torch.load(img_path)
-            img = Image.open(img_path).convert("RGB")
-            image = transforms.ToTensor()(img)
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Returns:
+            tabular_feature: (num_features,) float32
+            image: (3, H, W) float32
+            mask_special: (num_features,) bool   -> for embedding replacement (missing OR augment)
+            mask: (num_features,) bool           -> attention mask (true missing only)
+            target_classification: (3,) long     -> order, family, genus
+        """
 
-        if self.augment:
+        image = self.cached_images[idx].clone()
+        if self.augment is not None:
             image = self.augment(image)
 
         
-        label_reg = self.labels_regression[idx]
+        return  image, self.features[idx].clone() , self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
+        
 
-        assert torch.isfinite(image).all(), f"Bad image at index {idx}"
-
-        labels_cls = {
-            "order": self.order_labels[idx],
-            "family": self.family_labels[idx],
-            "genus": self.genus_labels[idx],
-        }
-
-        return image, labels_cls, label_reg
-
-
-
-class Basic_Datamodule(L.LightningDataModule):
-    def __init__(self, train_csv, val_csv, dir_image_path, batch_size: int = 32, num_workers: int = 4, augment=None, use_cache=True):
+class ImageX_TabularY_Datamodule(L.LightningDataModule):
+    def __init__(
+        self,
+        csv_file: str,
+        dir_image_path: str,
+        augment_train = None,
+        augment_val = None,
+        batch_size: int = 32,
+        num_workers: int = 8,
+        copy_past_mask_augmentation: float = 0.0,
+    ):
         super().__init__()
-        
-        
+        self.csv_file = csv_file
+        self.dir_image_path = dir_image_path
+        self.augment_train = augment_train
+        self.augment_val = augment_val
         self.batch_size = batch_size
         self.num_workers = num_workers
-        self.augment = augment
-        self.use_cache = use_cache
-        self.train_csv = train_csv
-        self.val_csv = val_csv
-        self.dir_image_path = dir_image_path
+        self.copy_past_mask_augmentation = copy_past_mask_augmentation
 
-    def setup(self, stage=None):
 
-        self.train_dataset = Classif_Reg_Dataset(
-            labels_data=self.train_csv,
-            dir_image_path=self.dir_image_path,
-            augment=None,  #self.augment,
-            use_cache=self.use_cache,
-            stage='train'
-        )
+    def setup(self, stage: str | None = None):
 
-        self.val_dataset = Classif_Reg_Dataset(
-            labels_data=self.val_csv,
-            dir_image_path=self.dir_image_path,
-            augment=  None, #self.augment,
-            use_cache=self.use_cache,
-            stage='val'
-        )
-
+        self.train_dataset = ImageX_TabularY_Dataset(self.csv_file, self.dir_image_path, stage='train', augment=self.augment_train)
+        self.val_dataset = ImageX_TabularY_Dataset(self.csv_file, self.dir_image_path, stage='val', augment=self.augment_val)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
@@ -110,7 +119,9 @@ class Basic_Datamodule(L.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=True,
             num_workers=self.num_workers,
-            persistent_workers=True
+            persistent_workers=True,
+            drop_last=True,
+           # pin_memory=True,
         )
 
     def val_dataloader(self):
@@ -119,24 +130,43 @@ class Basic_Datamodule(L.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            persistent_workers=True
-        )
-    
+            persistent_workers=True,   )
+
+
+
+
+def save_preprocess_image(img_dir_path, img_dir_out):
+    augment = Compose([
+        Resize((256, 256)),
+        ToTensor(),
+        # Normalize(mean=(0.485, 0.456, 0.406),
+        #         std=(0.229, 0.224, 0.225)),
+    ])
+
+    import PIL.Image
+    import pandas as pd
+
+    data_frame = pd.read_csv("datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv")
+    image_names = data_frame['image_name'].values
+
+    os.makedirs(img_dir_out, exist_ok=True)
+
+    for img_name in tqdm(image_names):
+        img_name_pt = img_name.replace('.png', '.pt')
+
+        if not os.path.exists(os.path.join(img_dir_out, img_name_pt)):
+                
+            image = PIL.Image.open(os.path.join(img_dir_path, img_name)).convert("RGB")
+            if augment is not None:
+                image = augment(image)
+
+            
+
+            torch.save(image, os.path.join(img_dir_out, img_name_pt))
+
 
 if __name__ == "__main__":
+    img_dir_path = "datasets/v0_fishmorph_1_2_bodylenght_things/images_fishmorph_1_2"
+    img_dir_out = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
 
-    # test dataset
-    dataset = Basic_Datamodule(
-        train_csv="datasets/v0_fishmorph_1_2_bodylenght_things/train.csv",
-        val_csv="datasets/v0_fishmorph_1_2_bodylenght_things/val.csv",
-        dir_image_path="datasets/v0_fishmorph_1_2_bodylenght_things/preprocess_fishmorph_1_2",
-        augment=None,
-        use_cache=True
-    )
-    dataset.setup()
-    train_loader = dataset.train_dataloader()
-    for batch in train_loader:
-        images, labels_cls, labels_reg = batch
-        print(images.shape, labels_cls, labels_reg)
-        break
-
+    save_preprocess_image(img_dir_path, img_dir_out)

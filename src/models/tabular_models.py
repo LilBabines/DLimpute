@@ -260,11 +260,19 @@ class TabularTransformerEncoder(nn.Module):
         # on part d'un tenseur rempli de mask token
         con_x = self.mask_special_token.view(1, 1, D).expand(B, T, D).clone()
 
+        assert torch.isnan(con_x).any().sum().item() == 0, "NaN dans mask_special_token"
+
         # on projette seulement là où c'est valide ET pas special
         idx = valid_mask & (~mask_special)
+
+        assert idx.sum().item() > 0, "Aucun index valide pour la projection dans TabularTransformerEncoder.embedding"
         con_x[idx] = self.con_proj(x[idx].unsqueeze(-1))
 
         # asserts utiles
+        assert torch.isnan(con_x).any().sum().item() == 0, "NaN dans con_x après projection"
+
+
+
         assert torch.isnan(con_x).any(dim=-1).sum().item() == 0, "NaN dans con_x après embedding"
 
         x = con_x

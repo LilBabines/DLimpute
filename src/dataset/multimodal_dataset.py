@@ -15,25 +15,18 @@ X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","t
 excluded_columns = ['image_name','split','body_length','body_length_log10',]
 Y_column = ['order_idx','family_idx','genus_idx'] 
 
-def load_tabular_data(csv_file: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-
-    data = pd.read_csv(csv_file)
-
-    train = data[data['split'] == 'train']
-    val = data[data['split'] == 'val']
-
-    return train, val
 
 class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, augment=None, use_cache=True, stage='train', copy_past_mask_augmentation: float = 0.0):
+    def __init__(self, data_frame_path, dir_image_path, augment=None, stage='train', copy_past_mask_augmentation: float = 0.0):
+
         data_frame = pd.read_csv(data_frame_path)
+        data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
     
         assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
         assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
-        self.data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
-    
-
+        self.data_frame = data_frame
+        
         features = self.data_frame[X_columns].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.cpm_augment = copy_past_mask_augmentation
@@ -45,21 +38,23 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         dirname_image = os.path.dirname(self.dir_image_path)
         
 
-        if use_cache:
-            print("Caching images into memory...")
-            if os.path.exists(os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt')):
-                self.cached_images = torch.load(os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt'))
-                print("Loaded cached images from disk.")
-            else:
-                self.cached_images = torch.zeros(len(self.metadata), 3, 224, 224)
+        # Cache images into memory
+        print("Caching images into memory...")
+        if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
 
-                for idx in tqdm(range(len(self.metadata))):
-                    img_name = self.metadata.iloc[idx]["image_name"].replace('.png', '.pt')
-                    img_path = os.path.join(self.dir_image_path, img_name)
-                    image = torch.load(img_path)
-                    self.cached_images[idx, ...] = image
-                print("Caching completed.")
-                torch.save(self.cached_images, os.path.join(dirname_image, f'cached_images_preprocess_fish_morph1_2_{stage}.pt'))
+            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
+            print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+        else:
+            self.cached_images = torch.zeros(len(self.data_frame), 3, 224, 224)
+
+            for idx in tqdm(range(len(self.data_frame))):
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+                self.cached_images[idx, ...] = image
+            print("Caching completed.")
+            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
 
         self.augment = augment
 
@@ -72,11 +67,6 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         self.family_idx = torch.tensor(family_idx, dtype=torch.long)
         self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
 
-
-
-
-
-
     def copy_mask(self):
         return torch.unique(torch.isnan(self.features), dim=0)
     
@@ -87,7 +77,8 @@ class ImageTabularDataset(torch.utils.data.Dataset):
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Returns:
-            feature: (num_features,) float32
+            tabular_feature: (num_features,) float32
+            image: (3, H, W) float32
             mask_special: (num_features,) bool   -> for embedding replacement (missing OR augment)
             mask: (num_features,) bool           -> attention mask (true missing only)
             target_classification: (3,) long     -> order, family, genus
@@ -105,34 +96,39 @@ class ImageTabularDataset(torch.utils.data.Dataset):
             # still want missing values to be represented by mask token
             mask_special = mask.clone()                   # only true missing
 
-        
-
-        assert (mask_special | ~torch.isnan(feature)).all(), (
-            "mask_special ne couvre pas tous les NaN de feature"
-        )
-        return feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
+        image = self.cached_images[idx]
+        if self.augment is not None:
+            image = self.augment(image)
         
 
 
-class Tabular_Datamodule(L.LightningDataModule):
+        return  image, feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
+        
+
+
+class ImageTabularDatamodule(L.LightningDataModule):
     def __init__(
         self,
         csv_file: str,
+        dir_image_path: str,
+        augment = None,
         batch_size: int = 32,
-        num_workers: int = 4,
+        num_workers: int = 8,
         copy_past_mask_augmentation: float = 0.0,
     ):
         super().__init__()
         self.csv_file = csv_file
+        self.dir_image_path = dir_image_path
+        self.augment = augment
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
 
 
     def setup(self, stage: str | None = None):
-        train_df, val_df = load_tabular_data(self.csv_file)
-        self.train_dataset = TabularDataset(train_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation)
-        self.val_dataset = TabularDataset(val_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation)
+
+        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment)
+        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=None)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
@@ -140,7 +136,9 @@ class Tabular_Datamodule(L.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=True,
             num_workers=self.num_workers,
-            persistent_workers=True
+            persistent_workers=True,
+            drop_last=True,
+           # pin_memory=True,
         )
 
     def val_dataloader(self):
@@ -149,34 +147,22 @@ class Tabular_Datamodule(L.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            persistent_workers=True
+            persistent_workers=True,   
         )
     
-
 if __name__ == "__main__":
 
-    csv_path = "datasets/dataset_traits_selected__3_zscore.csv"
-    train ,val = load_tabular_data(csv_path)
-    dataset_train = TabularDataset(train)
+    csv_path = "datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv"
+    dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
 
-    idx = 0
-    feature, mask_special, mask, order_idx, family_idx = dataset_train[idx]
-    print("Feature shape:", feature.shape)
-    print("Target shape:", order_idx.shape)
+    datamodule = ImageTabularDatamodule(
+        csv_file=csv_path,
+        dir_image_path=dir_image_path,
+        batch_size=16,
+        copy_past_mask_augmentation=0.5,
+    )
 
-    unique_mask = dataset_train.copy_mask()
-    mask = torch.isnan(dataset_train.features)
-
-    print("Mask shape:", unique_mask.shape)
-
-    print(torch.mean(mask.float(), dim=0))  # Proportion of NaNs per feature
-
-
-    datamodule = Tabular_Datamodule(csv_file=csv_path, batch_size=16)
     datamodule.setup()
-    train_loader = datamodule.train_dataloader()
-    for batch_features, batch_mask_special, batch_mask, batch_targets in train_loader:
-        print("Batch features shape:", batch_features.shape)
-        print("Batch targets shape:", batch_targets.shape)
-        break
+
+
 

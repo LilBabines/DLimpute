@@ -9,9 +9,9 @@ import timm
 import torchmetrics
 from typing import Any, List, Tuple, Dict
 
-from tabular_models import Block, TabularTransformerEncoder, TabularMaskPredictorHead, TabularCLSPredictorHead
-from image_models import load_backbone_from_ckpt, build_model_backbone
-from utils import CLIPLoss
+from src.models.tabular_models import Block, TabularTransformerEncoder, TabularMaskPredictorHead, TabularCLSPredictorHead
+from src.models.image_models import load_backbone_from_ckpt, build_model_backbone
+from src.models.utils import CLIPLoss
 
 
 class MultimodalTransformerEncoder(nn.Module):
@@ -20,7 +20,7 @@ class MultimodalTransformerEncoder(nn.Module):
     '''
     def __init__(self, args: Dict) -> None:
         super(MultimodalTransformerEncoder, self).__init__()
-        self.image_proj = nn.Linear(args.embedding_dim, args.multimodal_embedding_dim)
+        self.image_proj = nn.Linear(args.img_embedding_dim, args.multimodal_embedding_dim)
         self.image_norm = nn.LayerNorm(args.multimodal_embedding_dim)
         self.tabular_proj = nn.Linear(args.tabular_embedding_dim, args.multimodal_embedding_dim) if args.tabular_embedding_dim != args.multimodal_embedding_dim else nn.Identity()
         self.transformer_blocks = nn.ModuleList([
@@ -51,7 +51,6 @@ class MultimodalTransformerEncoder(nn.Module):
 
         if visualize == False:
             for i, transformer_block in enumerate(self.transformer_blocks):
-                print(x.shape, image_features.shape)
                 x = transformer_block(x, encoder_hidden_states=image_features)
             x = self.norm(x)
             return x
@@ -65,6 +64,9 @@ class MultimodalTransformerEncoder(nn.Module):
 
 
 class MultimodalBaseModule(L.LightningModule):
+    """
+    Base Module for Multimodal Models
+    """
 
     def __init__(self, hparams) -> None:
         super().__init__()
@@ -82,9 +84,7 @@ class MultimodalBaseModule(L.LightningModule):
                                 )
         self.pooled_dim = self.encoder_imaging.embed_dim 
 
-        self.projector_embedding_imaging = nn.Linear(self.pooled_dim, self.hparams.embedding_dim)
-
-        print("Imaging encoder pooled dim:", self.pooled_dim)
+        # self.projector_embedding_imaging = nn.Linear(self.pooled_dim, self.hparams.embedding_dim)
 
         self.projector_cls_imaging = SimCLRProjectionHead(self.pooled_dim, self.hparams.embedding_dim, self.hparams.projection_dim)
 
@@ -122,12 +122,12 @@ class MultimodalBaseModule(L.LightningModule):
         self.top1_acc_genus_train = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_genus)
         self.top1_acc_genus_val = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_genus)
 
-        self.top5_acc_order_val = torchmetrics.Accuracy(task='multiclass', top_k=5, num_classes=n_orders)
-        self.top5_acc_family_val = torchmetrics.Accuracy(task='multiclass', top_k=5, num_classes=n_families)
-        self.top5_acc_genus_val = torchmetrics.Accuracy(task='multiclass', top_k=5, num_classes=n_genus)
-        self.m_order_val = [self.top1_acc_order_val, self.top5_acc_order_val]
-        self.m_family_val = [self.top1_acc_family_val, self.top5_acc_family_val]
-        self.m_genus_val = [self.top1_acc_genus_val, self.top5_acc_genus_val]
+        self.top3_acc_order_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_orders)
+        self.top3_acc_family_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_families)
+        self.top3_acc_genus_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_genus)
+        self.m_order_val = [self.top1_acc_order_val, self.top3_acc_order_val]
+        self.m_family_val = [self.top1_acc_family_val, self.top3_acc_family_val]
+        self.m_genus_val = [self.top1_acc_genus_val, self.top3_acc_genus_val]
 
         self.r2_reconstruction_train = torchmetrics.R2Score()
         self.r2_reconstruction_val = torchmetrics.R2Score()
@@ -197,7 +197,7 @@ class MultimodalBaseModule(L.LightningModule):
         return y[:,0,:]
 
 
-    def initialize_scheduler(self, optimizer: torch.optim.Optimizer):
+    def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
         scheduler = CosineAnnealingLR(
             optimizer,
@@ -250,6 +250,14 @@ class TIPCustomModule(MultimodalBaseModule):
         z_tabular, tabular_features = self.forward_tabular(x_tabular, mask=mask_tabular, mask_special=mask_special_tabular)
         outputs_multimodal, _ = self.forward_multimodal(tabular_features, image_features)
 
+        assert outputs_multimodal['masked_tabular'].isnan().sum() == 0, "NaN in masked tabular output"
+        assert outputs_multimodal['order'].isnan().sum() == 0, "NaN in order output"
+        assert outputs_multimodal['family'].isnan().sum() == 0, "NaN in family output"
+        assert outputs_multimodal['genus'].isnan().sum() == 0, "NaN in genus output"
+
+        assert image_features.isnan().sum() == 0, "NaN in image features"
+        assert tabular_features.isnan().sum() == 0, "NaN in tabular features"
+
         # compute losses
         loss_order = self._compute_cls_loss_and_update_metric(outputs_multimodal['order'], y_order, [self.top1_acc_order_train])
         loss_family = self._compute_cls_loss_and_update_metric(outputs_multimodal['family'], y_family, [self.top1_acc_family_train])
@@ -257,7 +265,7 @@ class TIPCustomModule(MultimodalBaseModule):
         loss_recon = self._compute_recon_loss_and_update_metric(x_tabular, mask_tabular, mask_special_tabular, outputs_multimodal['masked_tabular'], self.r2_reconstruction_train)
         loss_clip, _, _ = self.criterion_constrastive(z_image, z_tabular)
 
-        total_loss = loss_order + loss_family + loss_genus + loss_recon + loss_clip
+        total_loss = self.hparams.l_taxa_loss * (loss_order + loss_family + loss_genus) + self.hparams.l_recon_loss * loss_recon + self.hparams.l_clip_loss * loss_clip
 
         self.log_dict({
             'train/loss_order': loss_order,
@@ -307,6 +315,9 @@ class TIPCustomModule(MultimodalBaseModule):
             'val/top1_acc_order': self.top1_acc_order_val,
             'val/top1_acc_family': self.top1_acc_family_val,
             'val/top1_acc_genus': self.top1_acc_genus_val,
+            'val/top3_acc_order': self.top3_acc_order_val,
+            'val/top3_acc_family': self.top3_acc_family_val,
+            'val/top3_acc_genus': self.top3_acc_genus_val,
             'val/r2_reconstruction': self.r2_reconstruction_val,
         }, on_step=False, on_epoch=True, prog_bar=True, batch_size=x_image.size(0))
 

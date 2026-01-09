@@ -1,7 +1,7 @@
 import lightning as L
 import torch
 
-from src.dataset.image_dataset import Basic_Datamodule
+from src.dataset.image_dataset import ImageX_TabularY_Datamodule
 from src.models.image_models import ImageRegClassifModule, model_builder
 
 from lightning.pytorch import Trainer
@@ -13,37 +13,52 @@ from torchvision.transforms import (
     RandomGrayscale,
     ColorJitter,
     RandomResizedCrop,
+    Normalize,
+    Resize
 )
-
+torch.autograd.set_detect_anomaly(True)
 torch.set_float32_matmul_precision('medium')
 
 if __name__ == "__main__":
     # test dataset
 
-  
-    augment = Compose([
-        RandomResizedCrop((224, 224), scale=(0.8, 1.0)),
+    csv_path = "datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv"
+    dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
+
+    augment_train = Compose([
+        RandomResizedCrop((224, 224), scale=(0.5, 1.0)),
         RandomVerticalFlip(p=0.5),
-        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
+        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),
         RandomGrayscale(p=0.2),
+        Normalize(mean=(0.485, 0.456, 0.406),
+                std=(0.229, 0.224, 0.225)),
     ])
 
+    augment_val = Compose([
+        Resize((224, 224)),
+        Normalize(mean=(0.485, 0.456, 0.406),   
+                std=(0.229, 0.224, 0.225)), 
+    ])
 
-    dataset = Basic_Datamodule(
-        train_csv="datasets/v0_fishmorph_1_2_bodylenght_things/train.csv",
-        val_csv="datasets/v0_fishmorph_1_2_bodylenght_things/val.csv",
-        dir_image_path="datasets/v0_fishmorph_1_2_bodylenght_things/images_fishmorph_1_2",
-        augment=augment,
-        use_cache=True,
-        batch_size=36,
+    datamodule = ImageX_TabularY_Datamodule(
+        csv_file=csv_path,
+        dir_image_path=dir_image_path,
+        augment_train=augment_train,
+        augment_val=augment_val,
+        batch_size=64,
+        num_workers=8,
     )
 
-    lightning_model = ImageRegClassifModule(backbone_name="resnet34", mlp_hidden_dims=[], lr=1e-5) 
+    lightning_model = ImageRegClassifModule(
+        backbone_name="vit_small_patch32_224",
+        lambda_reg=2,
+        lambda_classif=1,
+        lr=1e-5,
+    )
 
     # print(lightning_model)
     
-    trainning_name = "runs/image_reg_classif_model_resnet34_genus_250epochs"
-
+    trainning_name = "runs/image/imageX_tabY_1"
     logger1  = TensorBoardLogger(trainning_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(trainning_name, name="logs", version="csv_logs")
 
@@ -64,10 +79,12 @@ if __name__ == "__main__":
         accelerator="auto",
         devices="auto",
         log_every_n_steps=1,
-        # precision="16-mixed",
+        # precision=32,
         callbacks=callbacks, # pyright: ignore[reportArgumentType]
+        # gradient_clip_val=1.0,
+        # gradient_clip_algorithm="norm",
     )
 
     #save hyperparameters config
 
-    trainer.fit(lightning_model, datamodule=dataset )
+    trainer.fit(lightning_model, datamodule=datamodule )
