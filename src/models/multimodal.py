@@ -3,7 +3,7 @@ import torch.nn.functional as F
 import torch.nn as nn
 import lightning as L
 from lightly.models.modules import SimCLRProjectionHead
-from torch.optim.lr_scheduler import CosineAnnealingLR
+from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau
 import timm
 
 import torchmetrics
@@ -74,7 +74,6 @@ class MultimodalBaseModule(L.LightningModule):
 
     def initialize_imaging_encoder_and_projector(self) -> None:
 
-
         # self.encoder_imaging = build_model_backbone(self.hparams.model)
         self.encoder_imaging = timm.create_model(
                                     "vit_small_patch32_224",
@@ -129,13 +128,22 @@ class MultimodalBaseModule(L.LightningModule):
         self.m_family_val = [self.top1_acc_family_val, self.top3_acc_family_val]
         self.m_genus_val = [self.top1_acc_genus_val, self.top3_acc_genus_val]
 
-        self.r2_reconstruction_train = torchmetrics.R2Score()
-        self.r2_reconstruction_val = torchmetrics.R2Score()
+        self.metric_reg_r2 = torchmetrics.R2Score()
+
+        self._val_reg_preds = []
+        self._val_reg_targets = []
+
+        self._train_reg_preds = []
+        self._train_reg_targets = []
 
 
-    def load_pretrained_imaging_weights(self,imaging_pretrain_checkpoint) -> None:
+    def load_pretrained_backbone_weights(self,imaging_pt_checkpoint, tabular_pt_checkpoint) -> None:
 
-        load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pretrain_checkpoint)
+        if imaging_pt_checkpoint is not None:
+            load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pt_checkpoint, prefix="model.backbone.")
+        if tabular_pt_checkpoint is not None:
+            load_backbone_from_ckpt(backbone=self.encoder_tabular,ckpt_path=tabular_pt_checkpoint, prefix="encoder.")
+
 
 
     def forward(self, x: torch.Tensor, tabular: torch.tensor) -> torch.Tensor:
@@ -154,7 +162,6 @@ class MultimodalBaseModule(L.LightningModule):
         z = tokens[:, 0]          # CLS token
         y = tokens[:, 1:]         # patch tokens
         z = self.projector_cls_imaging(z)
-        y = self.projector_embedding_imaging(y)
         return z, y
 
 
@@ -174,7 +181,9 @@ class MultimodalBaseModule(L.LightningModule):
         Generates prediction of tabular data.
         """
         y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
-        z = self.predictor_tabular(y)
+        assert not torch.isnan(y).any(), "NaN in multimodal encoder output"
+
+        z = self.predictor_tabular(y).squeeze(-1)
 
         z_order = self.orderPredictor(y)
         z_family = self.familyPredictor(y)
@@ -195,16 +204,98 @@ class MultimodalBaseModule(L.LightningModule):
         """
         y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
         return y[:,0,:]
+    
+    def _compute_cls_loss_and_update_metric(self, logits: torch.Tensor, targets: torch.Tensor, metrics: List[torchmetrics.Metric]) -> torch.Tensor:
+        loss = self.criterion_cls(logits, targets)
+        for metric in metrics:
+            metric.update(logits, targets)
+        return loss
+    
+    def _compute_reg_loss(self, y_true: torch.Tensor,
+                          y_pred: torch.Tensor,
+                          mask: torch.Tensor ) -> torch.Tensor:
+        """
+        Calcule une SmoothL1 (Huber) uniquement sur les targets valides (non-NaN).
+        
+        Args:
+            y_true: (B, 30) ou (..., 30) - peut contenir des NaN
+            y_pred: même shape que y_true
+            mask: bool ou 0/1 même shape que y_true (True = on garde). Si None, on construit mask = ~isnan(y_true).
+        
+        Returns:
+            loss scalaire (tensor)
+        """
+        if mask.any().item() == False:
+            # pas d'éléments valides -> loss nulle
+            return torch.tensor(0.0, device=y_true.device, dtype=y_true.dtype)
+        
+        # 1) Construire/normaliser le mask
+        if mask is None:
+            mask = ~torch.isnan(y_true)
+        else:
+            mask = mask.bool()
 
+
+        # 2) Remplacer les NaN pour éviter des NaN dans le calcul (même si masqué)
+        #    (important si quelqu'un fait des ops avant masking)
+        y_true_safe = torch.nan_to_num(y_true, nan=0.0)
+
+        # 3) Loss élément-par-élément (pas de réduction ici)
+        #    smooth_l1_loss avec reduction="none" donne la loss par entrée
+        per_elem = F.smooth_l1_loss( y_pred, y_true_safe,reduction="none", beta=1.0 )
+
+        # 4) Appliquer le mask
+        per_elem = per_elem * mask
+
+        # 5) Réduction (mean = moyenne sur le nb d'éléments valides)
+        denom = mask.sum().clamp_min(1)  # évite division par 0
+        per_elem = per_elem.sum() / denom
+
+        assert not torch.isnan(per_elem).any(), "NaN dans la loss de régression"
+        assert torch.isfinite(per_elem).all(), "Inf dans la loss de régression"
+        
+        return per_elem
+    
+     # ---------- util: R2 safe ----------
+    @staticmethod
+    def _safe_r2(preds_1d: torch.Tensor, targets_1d: torch.Tensor) -> torch.Tensor:
+        """R2 sur vecteurs 1D, retourne NaN si <2 samples ou variance nulle."""
+        n = targets_1d.numel()
+        if n < 2:
+            return torch.tensor(float("nan"), device=targets_1d.device)
+
+        y = targets_1d
+        yhat = preds_1d
+        y_mean = y.mean()
+
+        ss_res = torch.sum((y - yhat) ** 2)
+        ss_tot = torch.sum((y - y_mean) ** 2)
+
+        # si ss_tot==0 (targets constantes), R2 n'est pas défini -> NaN (ou 0 selon ta préférence)
+        if ss_tot <= 0:
+            return torch.tensor(float("nan"), device=y.device)
+
+        return 1.0 - (ss_res / ss_tot)
+    
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
-        scheduler = CosineAnnealingLR(
-            optimizer,
-            T_max=10,   # nombre d'epochs pour un cycle complet
-            eta_min=1e-6 )
-        
-        return { "optimizer": optimizer, "lr_scheduler": scheduler}
+
+        # cosine = CosineAnnealingLR(optimizer, T_max=10, eta_min=1e-6)
+        plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=3, min_lr=1e-7)
+
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": 
+                {
+                    "scheduler": plateau,
+                    "monitor": "val/total_loss",  # obligatoire
+                    "interval": "epoch",
+                    "frequency": 1,
+                    "name": "plateau",
+                },
+            
+        }
 
 
 class TIPCustomModule(MultimodalBaseModule):
@@ -225,30 +316,23 @@ class TIPCustomModule(MultimodalBaseModule):
         self.criterion_recon = nn.MSELoss()
         self.criterion_constrastive = CLIPLoss(temperature=self.hparams.temperature, lambda_0=self.hparams.lambda_0)
     
-    def _compute_cls_loss_and_update_metric(self, logits: torch.Tensor, targets: torch.Tensor, metrics: List[torchmetrics.Metric]) -> torch.Tensor:
-        loss = self.criterion_cls(logits, targets)
-        for metric in metrics:
-            metric.update(logits, targets)
-        return loss
-    
-    def _compute_recon_loss_and_update_metric(self, x: torch.Tensor, mask: torch.Tensor, mask_special: torch.Tensor, pred: torch.Tensor, metric: torchmetrics.Metric) -> torch.Tensor:
-        mask_reconstuction = mask_special & ~mask  # (B, F)
-        if mask_reconstuction.any():
-            x_target = x.unsqueeze(-1)[mask_reconstuction]
-            pred_target = pred[mask_reconstuction]
-            loss = self.criterion_recon(pred_target, x_target)
-            metric.update(pred_target, x_target)
-            return loss
-        else:
-            return torch.tensor(0.0, device=x.device)
+
         
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:
         x_image, x_tabular, mask_special_tabular, mask_tabular, y_order, y_family, y_genus = batch
+
+        mask = mask_special_tabular & ~mask_tabular
 
         # forward pass
         z_image, image_features = self.forward_imaging(x_image)
         z_tabular, tabular_features = self.forward_tabular(x_tabular, mask=mask_tabular, mask_special=mask_special_tabular)
         outputs_multimodal, _ = self.forward_multimodal(tabular_features, image_features)
+
+        assert not torch.isnan(z_image).any(), "NaN in image projection"
+        assert not torch.isnan(z_tabular).any(), "NaN in tabular projection"
+        assert not torch.isnan(image_features).any(), "NaN in image features"
+        assert not torch.isnan(tabular_features).any(), "NaN in tabular features"
+
 
         assert outputs_multimodal['masked_tabular'].isnan().sum() == 0, "NaN in masked tabular output"
         assert outputs_multimodal['order'].isnan().sum() == 0, "NaN in order output"
@@ -262,10 +346,17 @@ class TIPCustomModule(MultimodalBaseModule):
         loss_order = self._compute_cls_loss_and_update_metric(outputs_multimodal['order'], y_order, [self.top1_acc_order_train])
         loss_family = self._compute_cls_loss_and_update_metric(outputs_multimodal['family'], y_family, [self.top1_acc_family_train])
         loss_genus = self._compute_cls_loss_and_update_metric(outputs_multimodal['genus'], y_genus, [self.top1_acc_genus_train])
-        loss_recon = self._compute_recon_loss_and_update_metric(x_tabular, mask_tabular, mask_special_tabular, outputs_multimodal['masked_tabular'], self.r2_reconstruction_train)
+
+
+        loss_recon = self._compute_reg_loss(x_tabular, outputs_multimodal['masked_tabular'], mask=mask)
+        # ---- (optionnel) R2 train sur epoch uniquement (accumuler)
+        if mask.any():
+            self._train_reg_preds.append(outputs_multimodal['masked_tabular'][mask].detach())
+            self._train_reg_targets.append(x_tabular[mask].detach())
+
         loss_clip, _, _ = self.criterion_constrastive(z_image, z_tabular)
 
-        total_loss = self.hparams.l_taxa_loss * (loss_order + loss_family + loss_genus) + self.hparams.l_recon_loss * loss_recon + self.hparams.l_clip_loss * loss_clip
+        total_loss = self.hparams.lambda_classif * (loss_order + loss_family + loss_genus) + self.hparams.lambda_recon * loss_recon + self.hparams.lambda_clip * loss_clip
 
         self.log_dict({
             'train/loss_order': loss_order,
@@ -280,13 +371,28 @@ class TIPCustomModule(MultimodalBaseModule):
             'train/top1_acc_order': self.top1_acc_order_train,
             'train/top1_acc_family': self.top1_acc_family_train,
             'train/top1_acc_genus': self.top1_acc_genus_train,
-            'train/r2_reconstruction': self.r2_reconstruction_train,
         }, on_step=False, on_epoch=True, prog_bar=True, batch_size=x_image.size(0))
 
         return total_loss
+
+    def on_train_epoch_end(self):
+        if len(self._train_reg_targets) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._train_reg_preds).flatten()
+            targs = torch.cat(self._train_reg_targets).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self.log("train/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
+
+        self._train_reg_preds.clear()
+        self._train_reg_targets.clear()
     
     def validation_step(self, batch: Any, batch_idx: int) -> torch.Tensor:
+        
         x_image, x_tabular, mask_special_tabular, mask_tabular, y_order, y_family, y_genus = batch
+
+        mask = mask_special_tabular & ~mask_tabular
 
         # forward pass
         z_image, image_features = self.forward_imaging(x_image)
@@ -297,10 +403,16 @@ class TIPCustomModule(MultimodalBaseModule):
         loss_order = self._compute_cls_loss_and_update_metric(outputs_multimodal['order'], y_order, self.m_order_val)
         loss_family = self._compute_cls_loss_and_update_metric(outputs_multimodal['family'], y_family, self.m_family_val)
         loss_genus = self._compute_cls_loss_and_update_metric(outputs_multimodal['genus'], y_genus, self.m_genus_val)
-        loss_recon = self._compute_recon_loss_and_update_metric(x_tabular, mask_tabular, mask_special_tabular, outputs_multimodal['masked_tabular'], self.r2_reconstruction_val)
+
+        loss_recon = self._compute_reg_loss(x_tabular, outputs_multimodal['masked_tabular'], mask=mask)
+        # ---- accumuler pour R2 epoch
+        if mask.any():
+            self._val_reg_preds.append(outputs_multimodal['masked_tabular'][mask].detach())
+            self._val_reg_targets.append(x_tabular[mask].detach())
+
         loss_clip, _, _ = self.criterion_constrastive(z_image, z_tabular)
 
-        total_loss = loss_order + loss_family + loss_genus + loss_recon + loss_clip
+        total_loss = self.hparams.lambda_classif * (loss_order + loss_family + loss_genus) + self.hparams.lambda_recon * loss_recon + self.hparams.lambda_clip * loss_clip
 
         self.log_dict({
             'val/loss_order': loss_order,
@@ -318,10 +430,23 @@ class TIPCustomModule(MultimodalBaseModule):
             'val/top3_acc_order': self.top3_acc_order_val,
             'val/top3_acc_family': self.top3_acc_family_val,
             'val/top3_acc_genus': self.top3_acc_genus_val,
-            'val/r2_reconstruction': self.r2_reconstruction_val,
         }, on_step=False, on_epoch=True, prog_bar=True, batch_size=x_image.size(0))
 
         return total_loss
+
+    def on_validation_epoch_end(self):
+        # R2 safe
+        if len(self._val_reg_targets) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._val_reg_preds).flatten()
+            targs = torch.cat(self._val_reg_targets).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self.log("val/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
+
+        self._val_reg_preds.clear()
+        self._val_reg_targets.clear()
 
     
 if __name__ == "__main__":
@@ -342,6 +467,9 @@ if __name__ == "__main__":
         'n_transformer_blocks': 4,
         'lr': 1e-3,
         'weight_decay': 1e-5,
+        'lambda_classif': 1.0,
+        'lambda_recon': 1.0,
+        'lambda_clip': 1.0,
     }
 
     model = TIPCustomModule(args)

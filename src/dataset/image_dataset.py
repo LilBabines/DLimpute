@@ -96,7 +96,6 @@ class ImageX_TabularY_Datamodule(L.LightningDataModule):
         augment_val = None,
         batch_size: int = 32,
         num_workers: int = 8,
-        copy_past_mask_augmentation: float = 0.0,
     ):
         super().__init__()
         self.csv_file = csv_file
@@ -105,7 +104,6 @@ class ImageX_TabularY_Datamodule(L.LightningDataModule):
         self.augment_val = augment_val
         self.batch_size = batch_size
         self.num_workers = num_workers
-        self.copy_past_mask_augmentation = copy_past_mask_augmentation
 
 
     def setup(self, stage: str | None = None):

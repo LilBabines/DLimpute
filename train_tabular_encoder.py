@@ -21,7 +21,7 @@ if __name__ == "__main__":
     lightning_model = TabularModule( num_con=30, lr=5e-5
                                     )
 
-    training_name = "runs/tabular_model_30features_250epochs_lr5e-5_cpma05_droptout01"
+    training_name = "runs/tabular/pt_tabular"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
@@ -30,7 +30,7 @@ if __name__ == "__main__":
         ModelCheckpoint(
             monitor="val/loss_total",
             dirpath=f"{training_name}/checkpoints",
-            filename="tabular_model_30features-{epoch:02d}-{val/loss_total:.2f}--lr{lr:.6f}",
+            filename="best-{epoch:02d}",
             save_top_k=1,
             mode="min",
             save_last=True,

@@ -111,15 +111,18 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self,
         csv_file: str,
         dir_image_path: str,
-        augment = None,
+        augment_train = None,
+        augment_val = None,
         batch_size: int = 32,
         num_workers: int = 8,
-        copy_past_mask_augmentation: float = 0.0,
+        copy_past_mask_augmentation: float = 1,
     ):
         super().__init__()
+        # self.save_hyperparameters()
         self.csv_file = csv_file
         self.dir_image_path = dir_image_path
-        self.augment = augment
+        self.augment_train = augment_train
+        self.augment_val = augment_val
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
@@ -127,8 +130,8 @@ class ImageTabularDatamodule(L.LightningDataModule):
 
     def setup(self, stage: str | None = None):
 
-        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment)
-        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=None)
+        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train)
+        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(

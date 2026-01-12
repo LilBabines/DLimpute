@@ -386,7 +386,7 @@ class TabularModule(L.LightningModule):
         self.encoder = TabularTransformerEncoder(num_con=num_con, tabular_embedding_dim=tabular_embedding_dim, 
                                                  embedding_dropout=embedding_dropout, drop_rate=drop_rate, 
                                                  n_transformer_blocks=n_transformer_blocks)
-        self.maskPredictor = TabularMaskPredictorHead(con_lengths_tabular=num_con)
+        self.maskPredictor = TabularMaskPredictorHead(num_con=num_con)
 
         self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=tabular_embedding_dim)
         self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=tabular_embedding_dim)

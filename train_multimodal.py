@@ -10,6 +10,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from torchvision.transforms import (
     Compose,
     RandomVerticalFlip,
+    RandomHorizontalFlip,
     RandomGrayscale,
     ColorJitter,
     RandomResizedCrop,
@@ -22,25 +23,31 @@ if __name__ == "__main__":
     csv_path = "datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv"
     dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
 
-    augment = Compose([
-        RandomResizedCrop((224, 224), scale=(0.8, 1.0)),
+    augment_train = Compose([
+        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),
         RandomVerticalFlip(p=0.5),
-        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
-        RandomGrayscale(p=0.2),
+        RandomHorizontalFlip(p=0.5),
+        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),
+        RandomGrayscale(p=0.5),
+    ])
+    augment_val = Compose([
+        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),        
     ])
 
     datamodule = ImageTabularDatamodule(
         csv_file=csv_path,
         dir_image_path=dir_image_path,
-        augment=augment,
-        batch_size=64,
-        copy_past_mask_augmentation=0.5,
+        augment_train=augment_train,
+        augment_val=augment_val,
+        batch_size=124,
+        copy_past_mask_augmentation=1,
         num_workers=8,
     )
 
     # unit test
     args= {
         'image_model_name': 'vit_small_patch32_224',
+        'img_embedding_dim': 384,
         'embedding_dim': 512,
         'projection_dim': 128,
         'tabular_embedding_dim': 512,
@@ -55,15 +62,19 @@ if __name__ == "__main__":
         'lr': 1e-4,
         'n_epochs':500,
         'weight_decay': 1e-5,
-        'l_clip_loss': 0.5,
-        'l_recon_loss': 1.0,
-        'l_taxa_loss': 1.0,
+        'lambda_classif': 1,
+        'lambda_recon': 3.0,
+        'lambda_clip': 0.5,
     }
 
     lightning_model = TIPCustomModule(args)
 
+    lightning_model.load_pretrained_backbone_weights(
+        imaging_pt_checkpoint="runs/image/imageX_tabY_1/checkpoints/best-epoch=210.ckpt",
+        tabular_pt_checkpoint="runs/tabular/pt_tabular/checkpoints/best-epoch=186.ckpt")
 
-    training_name = "runs/multimodal/augment"
+
+    training_name = "runs/multimodal/from_pretrained_1augment_etc"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
@@ -75,9 +86,7 @@ if __name__ == "__main__":
             filename="best-{epoch}",
             save_top_k=1,
             mode="min",
-            save_last=True,
-        )
-    ]
+            save_last=True)]
 
     trainer = Trainer(
         max_epochs=args['n_epochs'],

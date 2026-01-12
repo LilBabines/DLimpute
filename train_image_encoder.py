@@ -74,7 +74,7 @@ if __name__ == "__main__":
     ]
 
     trainer = Trainer(
-        max_epochs=250,
+        max_epochs=1000,
         logger=[logger1, logger2],
         accelerator="auto",
         devices="auto",
