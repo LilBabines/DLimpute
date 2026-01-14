@@ -14,6 +14,7 @@ from torchvision.transforms import (
     RandomGrayscale,
     ColorJitter,
     RandomResizedCrop,
+    Normalize,
 )
 
 torch.set_float32_matmul_precision('medium')
@@ -29,9 +30,13 @@ if __name__ == "__main__":
         RandomHorizontalFlip(p=0.5),
         ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),
         RandomGrayscale(p=0.5),
+        Normalize(mean=(0.485, 0.456, 0.406),
+            std=(0.229, 0.224, 0.225)),
     ])
     augment_val = Compose([
-        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),        
+        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),   
+        Normalize(mean=(0.485, 0.456, 0.406),   
+            std=(0.229, 0.224, 0.225)),     
     ])
 
     datamodule = ImageTabularDatamodule(
@@ -74,7 +79,7 @@ if __name__ == "__main__":
         tabular_pt_checkpoint="runs/tabular/pt_tabular/checkpoints/best-epoch=186.ckpt")
 
 
-    training_name = "runs/multimodal/from_pretrained_1augment_etc"
+    training_name = "runs/multimodal/from_pretrained_1augment__norm_img"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

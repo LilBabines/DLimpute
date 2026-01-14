@@ -17,13 +17,15 @@ Y_column = ['order_idx','family_idx','genus_idx']
 
 
 class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, augment=None, stage='train', copy_past_mask_augmentation: float = 0.0):
+    def __init__(self, data_frame_path, dir_image_path, augment=None, stage='train', copy_past_mask_augmentation: float = 0.0, cache = True, seed = 6):
 
         data_frame = pd.read_csv(data_frame_path)
-        data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
+
+        if stage in ['train', 'val']:
+            data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
     
         assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
-        assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
+        # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
         self.data_frame = data_frame
         
@@ -36,9 +38,9 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         
         self.dir_image_path = dir_image_path
         dirname_image = os.path.dirname(self.dir_image_path)
-        
 
-        # Cache images into memory
+        self.base_seed = seed        
+
         print("Caching images into memory...")
         if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
 
@@ -48,7 +50,7 @@ class ImageTabularDataset(torch.utils.data.Dataset):
             self.cached_images = torch.zeros(len(self.data_frame), 3, 224, 224)
 
             for idx in tqdm(range(len(self.data_frame))):
-                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.jpg', '.pt')
                 img_path = os.path.join(self.dir_image_path, img_name)
                 image = torch.load(img_path)
                 self.cached_images[idx, ...] = image
@@ -66,6 +68,10 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         self.order_idx = torch.tensor(order_idx, dtype=torch.long)
         self.family_idx = torch.tensor(family_idx, dtype=torch.long)
         self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
+    
+    def set_seed(self, seed: int):
+        self.base_seed = seed
+        
 
     def copy_mask(self):
         return torch.unique(torch.isnan(self.features), dim=0)
@@ -87,10 +93,13 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         mask = torch.isnan(feature)
 
 
-        random_augment = torch.rand(1).item()
+        g = torch.Generator()
+        g.manual_seed(self.base_seed + idx)
+
+        random_augment = torch.rand(1, generator=g).item()
         if random_augment < self.cpm_augment:
             # sample a "copy-paste" missingness pattern
-            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()]
+            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,), generator=g).item()]
             mask_special = mask | mask_augment
         else:
             # still want missing values to be represented by mask token

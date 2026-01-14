@@ -133,9 +133,9 @@ class ImageX_TabularY_Datamodule(L.LightningDataModule):
 
 
 
-def save_preprocess_image(img_dir_path, img_dir_out):
+def save_preprocess_image(csv_file, img_dir_path, img_dir_out):
     augment = Compose([
-        Resize((256, 256)),
+        Resize((224, 224)),
         ToTensor(),
         # Normalize(mean=(0.485, 0.456, 0.406),
         #         std=(0.229, 0.224, 0.225)),
@@ -144,13 +144,13 @@ def save_preprocess_image(img_dir_path, img_dir_out):
     import PIL.Image
     import pandas as pd
 
-    data_frame = pd.read_csv("datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv")
+    data_frame = pd.read_csv(csv_file)
     image_names = data_frame['image_name'].values
 
     os.makedirs(img_dir_out, exist_ok=True)
 
     for img_name in tqdm(image_names):
-        img_name_pt = img_name.replace('.png', '.pt')
+        img_name_pt = img_name.replace('.jpg', '.pt')
 
         if not os.path.exists(os.path.join(img_dir_out, img_name_pt)):
                 
@@ -164,7 +164,8 @@ def save_preprocess_image(img_dir_path, img_dir_out):
 
 
 if __name__ == "__main__":
-    img_dir_path = "datasets/v0_fishmorph_1_2_bodylenght_things/images_fishmorph_1_2"
-    img_dir_out = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
+    csv_file = "datasets/dataset_traits_zscore_fishmorph3.csv"
+    img_dir_path = "raw/Fishmorph3"
+    img_dir_out = "datasets/dataset_multimodal_v1/test_preprocess_fishmorph_3"
 
-    save_preprocess_image(img_dir_path, img_dir_out)
+    save_preprocess_image(csv_file, img_dir_path, img_dir_out)

@@ -394,7 +394,7 @@ class TabularModule(L.LightningModule):
 
         # --- Losses ---
         self.reg_loss_fn = nn.MSELoss()
-        self.cls_loss_fn = nn.CrossEntropyLoss()
+        self.cls_loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
 
         # --- Metrics (IMPORTANT: séparer train/val pour éviter de partager l'état) ---
         # Mask recon
@@ -411,6 +411,14 @@ class TabularModule(L.LightningModule):
         self.val_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=37)
         self.val_family_acc = torchmetrics.Accuracy(task="multiclass", num_classes=213)
         self.val_genus_acc = torchmetrics.Accuracy(task="multiclass", num_classes=1899)
+
+        self.top1_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=37)
+        self.top1_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=213)
+        self.top1_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=1899)
+
+        self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=37)
+        self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=213)
+        self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=1899)
 
     def forward(
         self,
@@ -431,6 +439,28 @@ class TabularModule(L.LightningModule):
             "family_logits": family_logits,
             "genus_logits": genus_logits, }
 
+
+    # ---------- util: R2 safe ----------
+    @staticmethod
+    def _safe_r2(preds_1d: torch.Tensor, targets_1d: torch.Tensor) -> torch.Tensor:
+        """R2 sur vecteurs 1D, retourne NaN si <2 samples ou variance nulle."""
+        n = targets_1d.numel()
+        if n < 2:
+            return torch.tensor(float("nan"), device=targets_1d.device)
+
+        y = targets_1d
+        yhat = preds_1d
+        y_mean = y.mean()
+
+        ss_res = torch.sum((y - yhat) ** 2)
+        ss_tot = torch.sum((y - y_mean) ** 2)
+
+        # si ss_tot==0 (targets constantes), R2 n'est pas défini -> NaN (ou 0 selon ta préférence)
+        if ss_tot <= 0:
+            return torch.tensor(float("nan"), device=y.device)
+
+        return 1.0 - (ss_res / ss_tot)
+    
     def _compute_mask_loss_and_update_metric(
         self,
         x: torch.Tensor,
@@ -557,6 +587,77 @@ class TabularModule(L.LightningModule):
             on_step=False,on_epoch=True,prog_bar=True,logger=True, sync_dist=True,batch_size=x.size(0),)
 
         return total_loss
+    
+
+    def on_predict_epoch_start(self):
+        self._pred_reg_preds = []
+        self._pred_reg_target = []
+
+        self.top1_acc_order_preds.reset()
+        self.top1_acc_family_preds.reset()
+        self.top1_acc_genus_preds.reset()
+        self.top3_acc_order_preds.reset()
+        self.top3_acc_family_preds.reset()
+        self.top3_acc_genus_preds.reset()
+
+
+        
+    def predict_step(self, batch):
+
+        x, mask_special, mask, y_order, y_family, y_genus = batch
+        outputs = self(x, mask=mask, mask_special=mask_special)
+
+        # --- Classification losses ---
+        _ = self._compute_classification_loss_and_update_metric(
+            logits=outputs["order_logits"], targets=y_order,metric=self.top1_acc_order_preds, )
+        
+        _ = self._compute_classification_loss_and_update_metric(
+            logits=outputs["family_logits"], targets=y_family, metric=self.top1_acc_family_preds,)
+        
+        _ = self._compute_classification_loss_and_update_metric(
+            logits=outputs["genus_logits"],targets=y_genus, metric=self.top1_acc_genus_preds,)
+    
+        mask_reconstruction = mask_special & ~mask  # (B, F)
+            # ---- accumuler pour R2 epoch
+        if mask_reconstruction.any():
+            self._pred_reg_preds.append(outputs['mask_pred'][mask_reconstruction].detach())
+            self._pred_reg_target.append(x[mask_reconstruction].detach())
+
+        return  outputs
+
+    def on_predict_epoch_end(self):
+        # R2 safe
+        if len(self._pred_reg_target) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._pred_reg_preds).flatten()
+            targs = torch.cat(self._pred_reg_target).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self._pred_reg_preds.clear()
+        self._pred_reg_target.clear()
+
+        metrics = {
+        "top1_acc_order":  self.top1_acc_order_preds.compute(),
+        # "top3_acc_order":  self.top3_acc_order_preds.compute(),
+        "top1_acc_family": self.top1_acc_family_preds.compute(),
+        # "top3_acc_family": self.top3_acc_family_preds.compute(),
+        "top1_acc_genus":  self.top1_acc_genus_preds.compute(),
+        # "top3_acc_genus":  self.top3_acc_genus_preds.compute(),
+        "r2_reconstruction": r2,
+        }
+
+        # Affichage propre (rank 0 si DDP)
+        if self.trainer.is_global_zero:
+            print({k: float(v) for k, v in metrics.items()})
+
+        # reset si besoin
+        for m in [
+            self.top1_acc_order_preds, self.top3_acc_order_preds,
+            self.top1_acc_family_preds, self.top3_acc_family_preds,
+            self.top1_acc_genus_preds, self.top3_acc_genus_preds,
+        ]:
+            m.reset()
 
 
     def configure_optimizers(self): # type: ignore

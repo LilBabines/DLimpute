@@ -24,10 +24,11 @@ def load_tabular_data(csv_file: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return train, val
 
 class TabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0):
+    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0, seed: int = 6):
+        
         self.data_frame = data_frame
         assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
-        assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
+        # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
         features = data_frame[X_columns].values
         self.features = torch.tensor(features, dtype=torch.float32)
@@ -47,7 +48,10 @@ class TabularDataset(torch.utils.data.Dataset):
         self.family_idx = torch.tensor(family_idx, dtype=torch.long)
         self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
 
+        self.base_seed = seed
 
+    def set_seed(self, seed: int):
+        self.base_seed = seed
 
 
     def copy_mask(self):
@@ -68,11 +72,13 @@ class TabularDataset(torch.utils.data.Dataset):
         feature = self.features[idx]  
         mask = torch.isnan(feature)
 
+        g = torch.Generator()
+        g.manual_seed(self.base_seed + idx)
 
-        random_augment = torch.rand(1).item()
+        random_augment = torch.rand(1, generator=g).item()
         if random_augment < self.cpm_augment:
             # sample a "copy-paste" missingness pattern
-            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()]
+            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,), generator=g).item()]
             mask_special = mask | mask_augment
         else:
             # still want missing values to be represented by mask token

@@ -113,6 +113,10 @@ class MultimodalBaseModule(L.LightningModule):
         Initializes classifier and metrics. Takes care to set correct number of classes for embedding similarity metric depending on loss.
         """
 
+        self.n_orders = n_orders
+        self.n_families = n_families
+        self.n_genus = n_genus
+
         # Accuracy calculated against all others in batch of same view except for self (i.e. -1) and all of the other view
         self.top1_acc_order_train = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_orders)
         self.top1_acc_order_val = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_orders)
@@ -127,6 +131,16 @@ class MultimodalBaseModule(L.LightningModule):
         self.m_order_val = [self.top1_acc_order_val, self.top3_acc_order_val]
         self.m_family_val = [self.top1_acc_family_val, self.top3_acc_family_val]
         self.m_genus_val = [self.top1_acc_genus_val, self.top3_acc_genus_val]
+
+
+        self.top1_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_orders)
+        self.top1_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_families)
+        self.top1_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_genus)
+
+        self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_orders)
+        self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_families)
+        self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_genus)
+
 
         self.metric_reg_r2 = torchmetrics.R2Score()
 
@@ -207,8 +221,12 @@ class MultimodalBaseModule(L.LightningModule):
     
     def _compute_cls_loss_and_update_metric(self, logits: torch.Tensor, targets: torch.Tensor, metrics: List[torchmetrics.Metric]) -> torch.Tensor:
         loss = self.criterion_cls(logits, targets)
-        for metric in metrics:
-            metric.update(logits, targets)
+        mask_target = targets != -1
+        if mask_target.any():
+            logits = logits[mask_target]
+            targets = targets[mask_target]
+            for metric in metrics:
+                metric.update(logits, targets)
         return loss
     
     def _compute_reg_loss(self, y_true: torch.Tensor,
@@ -312,9 +330,9 @@ class TIPCustomModule(MultimodalBaseModule):
 
         self.initialize_metrics(n_orders=37, n_families=213, n_genus=1899)
 
-        self.criterion_cls = nn.CrossEntropyLoss()
+        self.criterion_cls = nn.CrossEntropyLoss(ignore_index=-1)
         self.criterion_recon = nn.MSELoss()
-        self.criterion_constrastive = CLIPLoss(temperature=self.hparams.temperature, lambda_0=self.hparams.lambda_0)
+        self.criterion_contrastive = CLIPLoss(temperature=self.hparams.temperature, lambda_0=self.hparams.lambda_0)
     
 
         
@@ -354,7 +372,7 @@ class TIPCustomModule(MultimodalBaseModule):
             self._train_reg_preds.append(outputs_multimodal['masked_tabular'][mask].detach())
             self._train_reg_targets.append(x_tabular[mask].detach())
 
-        loss_clip, _, _ = self.criterion_constrastive(z_image, z_tabular)
+        loss_clip, _, _ = self.criterion_contrastive(z_image, z_tabular)
 
         total_loss = self.hparams.lambda_classif * (loss_order + loss_family + loss_genus) + self.hparams.lambda_recon * loss_recon + self.hparams.lambda_clip * loss_clip
 
@@ -410,7 +428,7 @@ class TIPCustomModule(MultimodalBaseModule):
             self._val_reg_preds.append(outputs_multimodal['masked_tabular'][mask].detach())
             self._val_reg_targets.append(x_tabular[mask].detach())
 
-        loss_clip, _, _ = self.criterion_constrastive(z_image, z_tabular)
+        loss_clip, _, _ = self.criterion_contrastive(z_image, z_tabular)
 
         total_loss = self.hparams.lambda_classif * (loss_order + loss_family + loss_genus) + self.hparams.lambda_recon * loss_recon + self.hparams.lambda_clip * loss_clip
 
@@ -448,6 +466,79 @@ class TIPCustomModule(MultimodalBaseModule):
         self._val_reg_preds.clear()
         self._val_reg_targets.clear()
 
+    def on_predict_epoch_start(self):
+        self._pred_reg_preds = []
+        self._pred_reg_target = []
+
+        self.top1_acc_order_preds.reset()
+        self.top1_acc_family_preds.reset()
+        self.top1_acc_genus_preds.reset()
+        self.top3_acc_order_preds.reset()
+        self.top3_acc_family_preds.reset()
+        self.top3_acc_genus_preds.reset()
+
+
+        
+    def predict_step(self, batch: Any):
+
+        x_image, x_tabular, mask_special_tabular, mask_tabular, y_order, y_family, y_genus = batch
+
+        mask = mask_special_tabular & ~mask_tabular
+
+        # forward pass
+        z_image, image_features = self.forward_imaging(x_image)
+        z_tabular, tabular_features = self.forward_tabular(x_tabular, mask=mask_tabular, mask_special=mask_special_tabular)
+        outputs_multimodal, _ = self.forward_multimodal(tabular_features, image_features)
+
+            # ---- accumuler pour R2 epoch
+        if mask.any():
+            self._pred_reg_preds.append(outputs_multimodal['masked_tabular'][mask].detach())
+            self._pred_reg_target.append(x_tabular[mask].detach())
+
+        
+
+        loss_order = self._compute_cls_loss_and_update_metric(outputs_multimodal['order'], y_order, [self.top1_acc_order_preds, self.top3_acc_order_preds])
+        loss_family = self._compute_cls_loss_and_update_metric(outputs_multimodal['family'], y_family, [self.top1_acc_family_preds, self.top3_acc_family_preds])
+        loss_genus = self._compute_cls_loss_and_update_metric(outputs_multimodal['genus'], y_genus, [self.top1_acc_genus_preds, self.top3_acc_genus_preds])
+
+        return  outputs_multimodal
+
+    def on_predict_epoch_end(self):
+        # R2 safe
+        if len(self._pred_reg_target) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._pred_reg_preds).flatten()
+            targs = torch.cat(self._pred_reg_target).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self._pred_reg_preds.clear()
+        self._pred_reg_target.clear()
+
+        metrics = {
+        "top1_acc_order":  self.top1_acc_order_preds.compute(),
+        # "top3_acc_order":  self.top3_acc_order_preds.compute(),
+        "top1_acc_family": self.top1_acc_family_preds.compute(),
+        # "top3_acc_family": self.top3_acc_family_preds.compute(),
+        "top1_acc_genus":  self.top1_acc_genus_preds.compute(),
+        # "top3_acc_genus":  self.top3_acc_genus_preds.compute(),
+        "r2_reconstruction": r2,
+        }
+
+        # Affichage propre (rank 0 si DDP)
+        if self.trainer.is_global_zero:
+            print({k: float(v) for k, v in metrics.items()})
+
+        # reset si besoin
+        for m in [
+            self.top1_acc_order_preds, self.top3_acc_order_preds,
+            self.top1_acc_family_preds, self.top3_acc_family_preds,
+            self.top1_acc_genus_preds, self.top3_acc_genus_preds,
+        ]:
+            m.reset()
+    
+
+            
     
 if __name__ == "__main__":
 
