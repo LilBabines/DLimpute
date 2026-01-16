@@ -191,12 +191,22 @@ class TabularTransformerEncoder(nn.Module):
     con_lengths_tabular: continuous feature length list, e.g., [1,1]
     '''
 
-    def __init__(self, num_con: int, tabular_embedding_dim=512, embedding_dropout=0.0, drop_rate=0.0, n_transformer_blocks=4) -> None:
+    def __init__(self, field_lengths_tabular: List[int], tabular_embedding_dim=512, embedding_dropout=0.0, drop_rate=0.0, n_transformer_blocks=4) -> None:
         super(TabularTransformerEncoder, self).__init__()
 
-        
+        self.field_lengths_tabular = field_lengths_tabular
+        self.cat_lengths_tabular = []
+        self.con_lengths_tabular = []
+        for x in self.field_lengths_tabular:
+            if x == 1:
+                self.con_lengths_tabular.append(x) 
+            else:
+                self.cat_lengths_tabular.append(x)
 
-        self.num_con = num_con
+        self.num_con = len(self.con_lengths_tabular)
+        self.num_cat = len(self.cat_lengths_tabular)
+        self.num_unique_cat = sum(self.cat_lengths_tabular)
+        
         self.tabular_embedding_dim = tabular_embedding_dim
         self.embedding_dropout = embedding_dropout
         self.drop_rate = drop_rate
@@ -207,15 +217,21 @@ class TabularTransformerEncoder(nn.Module):
         print('TabularTransformerEncoder uses Mask Attention')
         # print('TabularTransformerEncoder No Mask Attention')
 
+        #categorical embedding
+        cat_offsets = torch.tensor([0] + self.cat_lengths_tabular[:-1]).cumsum(0)
+        self.register_buffer('cat_offsets', cat_offsets, persistent=False)
+        self.cat_embedding = nn.Embedding(self.num_unique_cat, self.tabular_embedding_dim)
+
         # continuous embedding
         self.con_proj = nn.Linear(1, self.tabular_embedding_dim)
+
         # class token
         self.cls_token = nn.Parameter(torch.zeros(1, 1, self.tabular_embedding_dim))
         self.mask_special_token = nn.Parameter(torch.zeros(1, 1, self.tabular_embedding_dim))
-        pos_ids = torch.arange(self.num_con+1).expand(1, -1)
+        pos_ids = torch.arange(self.num_con+self.num_cat+1).expand(1, -1)
         self.register_buffer('pos_ids', pos_ids, persistent=False)
         # print('TabularTransformerEncoder No Column Embedding')
-        self.column_embedding = nn.Embedding(self.num_con+1, self.tabular_embedding_dim)
+        self.column_embedding = nn.Embedding(self.num_con+self.num_cat+1, self.tabular_embedding_dim)
 
         self.norm = nn.LayerNorm(self.tabular_embedding_dim)
         self.dropout = nn.Dropout(self.embedding_dropout) if self.embedding_dropout > 0. else nn.Identity()
@@ -246,6 +262,8 @@ class TabularTransformerEncoder(nn.Module):
         B, T = x.shape
         D = self.con_proj.out_features
 
+        assert T == self.num_cat + self.num_con, f"T={T} != num_cat+num_con={self.num_cat+self.num_con}"
+
         if mask_special is None:
             mask_special = torch.zeros((B, T), dtype=torch.bool, device=x.device)
         else:
@@ -253,42 +271,58 @@ class TabularTransformerEncoder(nn.Module):
 
         if valid_mask is None:
             # si tu veux: considérer "valide" tout ce qui est fini
-            valid_mask = torch.isfinite(x)
+            x_cat_raw = x[:, :self.num_cat]
+            x_con_raw = x[:, self.num_cat:]
+            valid_cat = (x_cat_raw >= 0)
+            valid_con = torch.isfinite(x_con_raw)
+            valid_mask = torch.cat([valid_cat, valid_con], dim=1)
         else:
             valid_mask = valid_mask.to(dtype=torch.bool, device=x.device)
 
-        # on part d'un tenseur rempli de mask token
-        con_x = self.mask_special_token.view(1, 1, D).expand(B, T, D).clone()
-
-        assert torch.isnan(con_x).any().sum().item() == 0, "NaN dans mask_special_token"
-
-        # on projette seulement là où c'est valide ET pas special
-        idx = valid_mask & (~mask_special)
-
-        assert idx.sum().item() > 0, "Aucun index valide pour la projection dans TabularTransformerEncoder.embedding"
-        con_x[idx] = self.con_proj(x[idx].unsqueeze(-1))
-
-        # asserts utiles
-        assert torch.isnan(con_x).any().sum().item() == 0, "NaN dans con_x après projection"
-
-
-
-        assert torch.isnan(con_x).any(dim=-1).sum().item() == 0, "NaN dans con_x après embedding"
-
-        x = con_x
-    
+        # Split masques cat / con
+        mask_special_cat = mask_special[:, :self.num_cat]
+        mask_special_con = mask_special[:, self.num_cat:]
+        valid_mask_cat = valid_mask[:, :self.num_cat]
+        valid_mask_con = valid_mask[:, self.num_cat:]
         
-        # concat
-        cls_tokens = self.cls_token.expand(x.shape[0], -1, -1)
-        x = torch.cat([cls_tokens, x], dim=1)
-        column_embed = self.column_embedding(self.pos_ids)
+        cat_x = self.mask_special_token.view(1, 1, D).expand(B, self.num_cat, D).clone()
+        # indices globaux (embedding) : x_cat + offsets
+        # attention: x_cat peut être float -> cast long
+        x_cat = x[:, :self.num_cat].long()
+        x_cat_idx = x_cat + self.cat_offsets.view(1, -1)
+
+        idx_cat = valid_mask_cat & (~mask_special_cat)
+        if idx_cat.any():
+            cat_x[idx_cat] = self.cat_embedding(x_cat_idx[idx_cat])
         
-        x = x+column_embed
+        # sanity checks
+        assert not torch.isnan(cat_x).any(), "NaN in cat_x embeddings"
+
+        # ---- 2) Embedding continu ----
+        con_x = self.mask_special_token.view(1, 1, D).expand(B, self.num_con, D).clone()
+
+        x_con = x[:, self.num_cat:]
+        idx_con = valid_mask_con & (~mask_special_con)
+        if idx_con.any():
+            con_x[idx_con] = self.con_proj(x_con[idx_con].unsqueeze(-1))
+
+        assert not torch.isnan(con_x).any(), "NaN in con_x embeddings"
+
+        # ---- 3) Concat cat + con ----
+        x = torch.cat([cat_x, con_x], dim=1)  # (B, T, D)
+
+        # ---- 4) Concat [CLS] + positions ----
+        cls_tokens = self.cls_token.expand(B, 1, D)
+        x = torch.cat([cls_tokens, x], dim=1)  # (B, 1+T, D)
+
+        # ---- 5) Column embedding + norm + dropout ----
+        column_embed = self.column_embedding(self.pos_ids)  # (1, 1+T, D)
+        x = x + column_embed
         x = self.norm(x)
         x = self.dropout(x)
 
-        
         return x
+
     
     def forward(self, x: torch.Tensor, mask: torch.Tensor=None, mask_special: torch.Tensor=None) -> torch.Tensor: # pyright: ignore[reportArgumentType]
         x = self.embedding(x, mask_special=mask_special)
@@ -305,8 +339,6 @@ class TabularTransformerEncoder(nn.Module):
             mask = mask[:,None,:,:]
             mask = mask*(-1e9)
 
-        
-
         for transformer_block in self.transformer_blocks:
             x = transformer_block(x, mask=mask)
             # x = transformer_block(x)
@@ -316,15 +348,31 @@ class TabularTransformerEncoder(nn.Module):
 
 class TabularMaskPredictorHead(nn.Module):
     '''Masked Tabular Reconstruction'''
-    def __init__(self, num_con: int) -> None:
+    def __init__(self, field_lengths_tabular: List[int]) -> None:
         super(TabularMaskPredictorHead, self).__init__()
 
         self.tabular_embedding_dim = 512  #args.tabular_embedding_dim
        
-        self.num_con = num_con
-        
+        self.field_lengths_tabular = field_lengths_tabular
+        self.cat_lengths_tabular = []
+        self.con_lengths_tabular = []
+        self.cat_classifiers_head = nn.ModuleList()
+
+        for x in self.field_lengths_tabular:
+            if x == 1:
+                self.con_lengths_tabular.append(x) 
+            else:
+                self.cat_lengths_tabular.append(x)
+                #categorical classifier head
+                self.cat_classifiers_head.append(nn.Linear(self.tabular_embedding_dim, x, bias=True))
+
+        self.num_con = len(self.con_lengths_tabular)
+        self.num_cat = len(self.cat_lengths_tabular)
+        self.num_unique_cat = sum(self.cat_lengths_tabular)
+                
         # continuous regessor
         self.con_regressor = nn.Linear(self.tabular_embedding_dim, 1, bias=True)
+
 
         self.apply(self._init_weights)
 
@@ -341,9 +389,15 @@ class TabularMaskPredictorHead(nn.Module):
         # remove clstoken
         x = x[:,1:,:]
 
+        x_cat = x[:, :self.num_cat, :]
+        x_con = x[:, self.num_cat:, :]
+
         # continuous regessor
-        con_x = self.con_regressor(x)
-        return con_x
+        con_x = self.con_regressor(x_con)
+
+        # categorical classifier
+        cat_x = [head(x_cat[:, i, :]) for i, head in enumerate(self.cat_classifiers_head)]
+        return con_x, cat_x
     
 class TabularCLSPredictorHead(nn.Module):
     '''Tabular Classification using CLS token'''
@@ -378,15 +432,22 @@ class TabularCLSPredictorHead(nn.Module):
     
 
 class TabularModule(L.LightningModule):
-    def __init__(self, num_con: int, lr: float = 1e-5, tabular_embedding_dim: int = 512, embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4) -> None:
+    def __init__(self, field_lengths_tabular: List[int], lr: float = 1e-5, tabular_embedding_dim: int = 512, 
+                 embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4) -> None:
+        
         super().__init__()
         self.save_hyperparameters()
 
         # --- Model ---
-        self.encoder = TabularTransformerEncoder(num_con=num_con, tabular_embedding_dim=tabular_embedding_dim, 
+        self.encoder = TabularTransformerEncoder(field_lengths_tabular=field_lengths_tabular, tabular_embedding_dim=tabular_embedding_dim, 
                                                  embedding_dropout=embedding_dropout, drop_rate=drop_rate, 
                                                  n_transformer_blocks=n_transformer_blocks)
-        self.maskPredictor = TabularMaskPredictorHead(num_con=num_con)
+        
+        self.num_con = self.encoder.num_con
+        self.num_cat = self.encoder.num_cat
+        self.num_unique_cat = self.encoder.num_unique_cat
+
+        self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
         self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=tabular_embedding_dim)
         self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=tabular_embedding_dim)
@@ -399,9 +460,23 @@ class TabularModule(L.LightningModule):
         # --- Metrics (IMPORTANT: séparer train/val pour éviter de partager l'état) ---
         # Mask recon
         self.train_mask_mse = torchmetrics.MeanSquaredError()
-        self.train_mask_r2 = torchmetrics.R2Score()
         self.val_mask_mse = torchmetrics.MeanSquaredError()
-        self.val_mask_r2 = torchmetrics.R2Score()
+        self.mask_r2 = torchmetrics.R2Score()
+
+        self._val_reg_preds = []
+        self._val_reg_targets = []
+
+        self._train_reg_preds = []
+        self._train_reg_targets = []
+
+        self.cat_lenghts_tabular = [field_lengths_tabular[i] for i in range(self.num_cat)]
+        # Accuracy par colonne cat (multiclass)
+        self.cat_acc = nn.ModuleList([
+            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+            for card in self.cat_lenghts_tabular
+        ])
+        
+
 
         # Classification acc
         self.train_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=37)
@@ -420,6 +495,9 @@ class TabularModule(L.LightningModule):
         self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=213)
         self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=1899)
 
+
+
+
     def forward(
         self,
         x: torch.Tensor,
@@ -428,13 +506,14 @@ class TabularModule(L.LightningModule):
     ) -> Dict[str, torch.Tensor]:
         enc_out = self.encoder(x, mask=mask, mask_special=mask_special)
 
-        mask_pred = self.maskPredictor(enc_out)
+        con_mask_pred, cat_mask_pred = self.maskPredictor(enc_out)
         order_logits = self.orderPredictor(enc_out)
         family_logits = self.familyPredictor(enc_out)
         genus_logits = self.genusPredictor(enc_out)
 
         return {
-            "mask_pred": mask_pred,
+            "con_mask_pred": con_mask_pred,
+            "cat_mask_pred": cat_mask_pred,
             "order_logits": order_logits,
             "family_logits": family_logits,
             "genus_logits": genus_logits, }
@@ -461,32 +540,65 @@ class TabularModule(L.LightningModule):
 
         return 1.0 - (ss_res / ss_tot)
     
-    def _compute_mask_loss_and_update_metric(
+    def _compute_con_mask_loss_and_metric(
         self,
         x: torch.Tensor,
-        mask: torch.Tensor,
-        mask_special: torch.Tensor,
         mask_pred: torch.Tensor,
-        metrics: List[torchmetrics.Metric],
+        mask_recon : torch.Tensor,
+        stage: str = "train",
     ) -> torch.Tensor:
 
-        mask_reconstruction = mask_special & ~mask  # (B, F)
-
-        if mask_reconstruction.any():
+        if mask_recon.any():
             
             # x: (B, F) -> (B, F, 1) pour matcher mask_pred
-            x_target = x.unsqueeze(-1)[mask_reconstruction]          # (N, 1)
-            x_hat = mask_pred[mask_reconstruction]                   # (N, 1)
-
+            x_target = x.unsqueeze(-1)[mask_recon]          # (N, 1)
+            x_hat = mask_pred[mask_recon]                   # (N, 1)
             mask_loss = self.reg_loss_fn(x_hat, x_target)
-            
-            for metric in metrics:
-                metric.update(x_hat, x_target)
-                
+
+            if stage == "train":
+                self._train_reg_preds.append(x_hat.detach())
+                self._train_reg_targets.append(x_target.detach())
+                self.train_mask_mse.update(x_hat, x_target)
+            elif stage == "val":
+                self._val_reg_preds.append(x_hat.detach())
+                self._val_reg_targets.append(x_target.detach())
+                self.val_mask_mse.update(x_hat, x_target)
+
+           
+
             return mask_loss
 
         # Pas de reconstruction dans ce batch
         return x.new_zeros(())
+    
+    def _compute_cat_mask_loss_and_metric(self, x, mask_pred, mask_recon):
+        """
+        x:         (B, num_cat)  long
+        mask_pred: list[num_cat] of (B, card_j)
+        """
+        total_loss = 0.0
+        total_count = 0
+
+        for j in range(self.num_cat):
+            idx = mask_recon[:, j]
+            if idx.sum() == 0:
+                continue
+
+            target = x[idx, j].long()
+            pred = mask_pred[j][idx]  # (N, card_j)
+
+            loss_j = self.cls_loss_fn(pred, target, reduction="sum")
+            total_loss += loss_j
+            total_count += idx.sum()
+
+            # ---- update metrics accuracy ----
+            self.cat_acc[j].update(pred, target)
+            
+
+        if total_count == 0:
+            return torch.tensor(0.0, device=x.device)
+
+        return total_loss / total_count
     
     def _compute_classification_loss_and_update_metric(
         self,
@@ -502,14 +614,25 @@ class TabularModule(L.LightningModule):
         return loss
 
     def training_step(self, batch: Tuple[torch.Tensor, ...], batch_idx: int) -> torch.Tensor:
+
         x, mask_special, mask, y_order, y_family, y_genus = batch
         outputs = self(x, mask=mask, mask_special=mask_special)
 
-        # --- Mask loss + metric ---
-        mask_loss = self._compute_mask_loss_and_update_metric(
-            x=x, mask=mask, mask_special=mask_special,mask_pred=outputs["mask_pred"],
-            metrics=[self.train_mask_mse, self.train_mask_r2],
+        mask_reconstruction = mask_special & ~mask  # (B, F)
+
+
+        # --- Mask loss and metrics ---
+        con_mask_loss = self._compute_con_mask_loss_and_metric(
+            x=x[:, self.num_cat:], mask_pred=outputs["con_mask_pred"],
+            mask_recon=mask_reconstruction[:, self.num_cat:],
+            stage="train",
         )
+        cat_mask_loss = self._compute_cat_mask_loss_and_metric(
+            x=x[:, :self.num_cat],mask_pred=outputs["cat_mask_pred"],
+            mask_recon=mask_reconstruction[:, :self.num_cat],
+        )
+
+        mask_loss = con_mask_loss + cat_mask_loss
 
         # --- Classification losses ---
         loss_order = self._compute_classification_loss_and_update_metric(
@@ -524,19 +647,18 @@ class TabularModule(L.LightningModule):
         total_loss = loss_order + loss_family + loss_genus + mask_loss
 
         # --- Logging ---
-        # Losses: log step + epoch (Lightning fera la moyenne sur l'epoch)
         self.log_dict({
                 "train/loss_total": total_loss,
                 "train/loss_mask": mask_loss,
                 "train/loss_order": loss_order,
                 "train/loss_family": loss_family,
                 "train/loss_genus": loss_genus, },
-            on_step=True, on_epoch=True, prog_bar=False,logger=True,batch_size=x.size(0),)
+            on_step=False, on_epoch=True, prog_bar=False,logger=True,batch_size=x.size(0),)
 
         # Metrics: seulement epoch (plus propre, moins bruité)
         self.log_dict({
                 "train/mask_mse": self.train_mask_mse,
-                "train/mask_r2": self.train_mask_r2,
+                # "train/mask_r2": self.train_mask_r2,
                 "train/acc_order": self.train_order_acc,
                 "train/acc_family": self.train_family_acc,
                 "train/acc_genus": self.train_genus_acc, },
@@ -544,18 +666,35 @@ class TabularModule(L.LightningModule):
 
         return total_loss
 
+    def on_train_epoch_end(self):
+        # R2 safe
+        if len(self._train_reg_targets) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._train_reg_preds).flatten()
+            targs = torch.cat(self._train_reg_targets).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self.log("val/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
+
+        self._train_reg_preds.clear()
+        self._train_reg_targets.clear()
+
     def validation_step(self, batch: Tuple[torch.Tensor, ...], batch_idx: int) -> torch.Tensor:
         x, mask_special, mask, y_order, y_family, y_genus = batch
         outputs = self(x, mask=mask, mask_special=mask_special)
+        mask_reconstruction = mask_special & ~mask  # (B, F)
 
-        # --- Mask loss + metric ---
-        mask_loss = self._compute_mask_loss_and_update_metric(
-            x=x,
-            mask=mask,
-            mask_special=mask_special,
-            mask_pred=outputs["mask_pred"],
-            metrics=[self.val_mask_mse,self.val_mask_r2],
+        con_mask_loss = self._compute_con_mask_loss_and_metric(
+            x=x[:, self.num_cat:], mask_pred=outputs["con_mask_pred"],
+            mask_recon=mask_reconstruction[:, self.num_cat:],
+            stage="val",
         )
+        cat_mask_loss = self._compute_cat_mask_loss_and_metric(
+            x=x[:, :self.num_cat],mask_pred=outputs["cat_mask_pred"],
+            mask_recon=mask_reconstruction[:, :self.num_cat],
+        )
+        mask_loss = con_mask_loss + cat_mask_loss
 
         # --- Classification losses ---
         loss_order = self._compute_classification_loss_and_update_metric(
@@ -580,13 +719,26 @@ class TabularModule(L.LightningModule):
 
         self.log_dict({
                 "val/mask_mse": self.val_mask_mse,
-                "val/mask_r2": self.val_mask_r2,
                 "val/acc_order": self.val_order_acc,
                 "val/acc_family": self.val_family_acc,
                 "val/acc_genus": self.val_genus_acc, },
             on_step=False,on_epoch=True,prog_bar=True,logger=True, sync_dist=True,batch_size=x.size(0),)
 
         return total_loss
+    
+    def on_validation_epoch_end(self):
+        # R2 safe
+        if len(self._val_reg_targets) == 0:
+            r2 = torch.tensor(float("nan"), device=self.device)
+        else:
+            preds = torch.cat(self._val_reg_preds).flatten()
+            targs = torch.cat(self._val_reg_targets).flatten()
+            r2 = self._safe_r2(preds, targs)
+
+        self.log("val/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
+
+        self._val_reg_preds.clear()
+        self._val_reg_targets.clear()
     
 
     def on_predict_epoch_start(self):
@@ -672,19 +824,36 @@ class TabularModule(L.LightningModule):
 
 if __name__ == "__main__":
 
-    trainer = L.Trainer(max_epochs=2, accelerator="gpu", devices=1)
-    tabular_module = TabularModule(num_con=20)
-    dummy_x = torch.randn(16,20)
-    dummy_mask_special = torch.zeros(16,20).bool()
-    dummy_mask_special[:,3] = 1
-    dummy_mask_special[:,7] = 1
-    dummy_mask = dummy_mask_special.clone()
-    # dummy_mask = torch.zeros(16,20).bool()
+    trainer = L.Trainer(max_epochs=100, accelerator="gpu", devices=1)
 
-    dummy_x[dummy_mask] = torch.nan
-    dummy_y_taxo_order = torch.randint(0,37,(16,))
-    dummy_y_taxo_family = torch.randint(0,213,(16,))
-    dummy_batch = (dummy_x, dummy_mask_special, dummy_mask, dummy_y_taxo_order, dummy_y_taxo_family)
+    fields_lengths_tabular = [5]*2 + [4]+ [6]*2 + [1]*10
+    tabular_module = TabularModule(field_lengths_tabular=fields_lengths_tabular)
+    dummy_x = torch.concat([
+        torch.randint(0,5,(100,2)),  # cat
+        torch.randint(0,4,(100,1)),  # cat
+        torch.randint(0,6,(100,2)),  # cat
+        torch.randn(100,10)          # con
+    ], dim=1).float()
+
+    dummy_mask_special = torch.zeros((100,15)).bool()
+    dummy_mask = torch.zeros((100,15)).bool()
+    
+
+    dummy_mask_special[0,0] = True
+    dummy_mask_special[1,3] = True
+    dummy_mask_special[2,12] = True
+    dummy_mask_special[3,14] = True
+
+    dummy_mask[0,0] = True
+    dummy_mask[1,3] = True
+
+    
+ 
+    dummy_y_taxo_order = torch.randint(0,37,(100,))
+    dummy_y_taxo_family = torch.randint(0,213,(100,))
+    dummy_y_taxo_genus = torch.randint(0,1899,(100,))
+    
+    dummy_batch = (dummy_x, dummy_mask_special, dummy_mask, dummy_y_taxo_order, dummy_y_taxo_family, dummy_y_taxo_genus)
     dummy_dataset = torch.utils.data.TensorDataset(*dummy_batch)
     dummy_dataloader = torch.utils.data.DataLoader(dummy_dataset, batch_size=4) 
     trainer.fit(tabular_module, dummy_dataloader, dummy_dataloader)

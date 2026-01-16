@@ -90,7 +90,7 @@ class MultimodalBaseModule(L.LightningModule):
     def initialize_tabular_encoder_and_projector(self) -> None:
 
         self.encoder_tabular = TabularTransformerEncoder(
-                                    num_con=self.hparams.num_con_tabular,
+                                    field_lengths_tabular=self.hparams.field_lengths_tabular,
                                     tabular_embedding_dim=self.hparams.tabular_embedding_dim,
                                     embedding_dropout=self.hparams.embedding_dropout,
                                     drop_rate=self.hparams.drop_rate,
@@ -140,9 +140,6 @@ class MultimodalBaseModule(L.LightningModule):
         self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_orders)
         self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_families)
         self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_genus)
-
-
-        self.metric_reg_r2 = torchmetrics.R2Score()
 
         self._val_reg_preds = []
         self._val_reg_targets = []
