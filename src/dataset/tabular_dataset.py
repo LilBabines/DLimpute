@@ -84,8 +84,7 @@ class TabularDataset(torch.utils.data.Dataset):
             # still want missing values to be represented by mask token
             mask_special = mask.clone()                   # only true missing
 
-        
-
+    
         assert (mask_special | ~torch.isnan(feature)).all(), (
             "mask_special ne couvre pas tous les NaN de feature"
         )

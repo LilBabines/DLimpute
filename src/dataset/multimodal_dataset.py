@@ -35,6 +35,10 @@ class ImageTabularDataset(torch.utils.data.Dataset):
 
         if self.cpm_augment > 0.0:
             self.cpm = self.copy_mask()
+
+        self.mask_choose = torch.empty_like(self.features, dtype=torch.bool)
+        self.mask_nan = torch.empty_like(self.features, dtype=torch.bool)
+        self.features_save = torch.empty_like(self.features)
         
         self.dir_image_path = dir_image_path
         dirname_image = os.path.dirname(self.dir_image_path)
@@ -76,6 +80,10 @@ class ImageTabularDataset(torch.utils.data.Dataset):
     def copy_mask(self):
         return torch.unique(torch.isnan(self.features), dim=0)
     
+    def save_mask_choose(self, filepath: str):
+        torch.save({"mask_special": self.mask_choose, "mask_nan": self.mask_nan, "features_save": self.features_save}, filepath)
+
+    
 
     def __len__(self) -> int:
         return len(self.data_frame)
@@ -104,6 +112,12 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         else:
             # still want missing values to be represented by mask token
             mask_special = mask.clone()                   # only true missing
+       
+        self.mask_choose[idx] = mask_special
+        self.mask_nan[idx] = mask
+        self.features_save[idx] = feature
+
+        assert feature[mask_special & ~mask].isnan().any() == False, "mask_special should cover all true missing values."
 
         image = self.cached_images[idx]
         if self.augment is not None:

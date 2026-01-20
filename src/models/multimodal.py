@@ -70,6 +70,7 @@ class MultimodalBaseModule(L.LightningModule):
 
     def __init__(self, hparams) -> None:
         super().__init__()
+        
         self.save_hyperparameters(hparams)
 
     def initialize_imaging_encoder_and_projector(self) -> None:
@@ -101,7 +102,7 @@ class MultimodalBaseModule(L.LightningModule):
     def initialize_multimodal_encoder_and_predictor(self) -> None:
 
         self.encoder_multimodal = MultimodalTransformerEncoder(self.hparams)
-        self.predictor_tabular = TabularMaskPredictorHead(self.hparams.num_con_tabular)
+        self.predictor_tabular = TabularMaskPredictorHead(self.hparams.field_lengths_tabular)
 
         self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=self.hparams.tabular_embedding_dim)
         self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=self.hparams.tabular_embedding_dim)
@@ -194,14 +195,15 @@ class MultimodalBaseModule(L.LightningModule):
         y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
         assert not torch.isnan(y).any(), "NaN in multimodal encoder output"
 
-        z = self.predictor_tabular(y).squeeze(-1)
+        con_z, cat_z = self.predictor_tabular(y)
 
         z_order = self.orderPredictor(y)
         z_family = self.familyPredictor(y)
         z_genus = self.genusPredictor(y)
 
         output = {
-            'masked_tabular': z,
+            'masked_tabular': con_z,
+            'masked_tabular_cat': cat_z,
             'order': z_order,
             'family': z_family,
             'genus': z_genus
@@ -319,6 +321,7 @@ class TIPCustomModule(MultimodalBaseModule):
     '''
     def __init__(self, hparams) -> None:
         super().__init__(hparams)
+        
         self.save_hyperparameters(hparams)
         
         self.initialize_imaging_encoder_and_projector()
@@ -549,7 +552,7 @@ if __name__ == "__main__":
         'multimodal_transformer_num_layers': 2,
         'temperature': 0.07,
         'lambda_0': 0.5,
-        'num_con_tabular': 15,
+        'field_lengths_tabular': [1]*15,
         'embedding_dropout': 0.1,
         'drop_rate': 0.1,
         'n_transformer_blocks': 4,
