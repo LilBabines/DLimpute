@@ -21,7 +21,7 @@ torch.set_float32_matmul_precision('medium')
 
 if __name__ == "__main__":
     
-    csv_path = "datasets/dataset_multimodal_v1/dataset_traits_selected__3_zscore.csv"
+    csv_path = "datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv"
     dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
 
     augment_train = Compose([
