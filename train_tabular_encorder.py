@@ -13,13 +13,13 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     
     datamodule = Tabular_Datamodule(
-        csv_file="datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv",
+        csv_file="datasets/eliot/eliot_features_preprocessed_v0.csv",
         batch_size=256,
         copy_past_mask_augmentation=0.5,
     )
 
     args = {
-        'field_lengths_tabular': [1]*30,
+        'field_lengths_tabular': [2,2,3,3,5,3,5,2,2]+[1]*37,
         'lr': 5.0e-05,
         'tabular_embedding_dim': 512,
         'embedding_dropout': 0.1,
@@ -30,7 +30,7 @@ if __name__ == "__main__":
     lightning_model = TabularModule( **args
                                     )
 
-    training_name = "runs/tabular/pt_tabular_test_reprod"
+    training_name = "runs/eliot/tabular/first"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

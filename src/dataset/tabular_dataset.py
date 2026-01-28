@@ -3,16 +3,16 @@ import torch
 import pandas as pd
 import numpy as np
 
-X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","total_weight",
-             "min_caudalpeduncle_width","max_fish_width","lower_jaw_length","mouth_width",
-             "min_caudalpeduncle_depth","max_body_depth","head_depth","standard_length",
-             "food_troph","growth_rate","rel_max_length","pectoral_fin_size","caudal_ped_ratio",
-             "body_length_unspecified","pectoral_fin_vert_pos","length_weight_coef_a",
-             "length_weight_coef_b","trophic","body_length_total_max","body_length_standard_max",
-             "oral_gape_pos","vertical_eye_pos","rel_eye_size","head_body_ratio","body_elongation"]
+# X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","total_weight",
+#              "min_caudalpeduncle_width","max_fish_width","lower_jaw_length","mouth_width",
+#              "min_caudalpeduncle_depth","max_body_depth","head_depth","standard_length",
+#              "food_troph","growth_rate","rel_max_length","pectoral_fin_size","caudal_ped_ratio",
+#              "body_length_unspecified","pectoral_fin_vert_pos","length_weight_coef_a",
+#              "length_weight_coef_b","trophic","body_length_total_max","body_length_standard_max",
+#              "oral_gape_pos","vertical_eye_pos","rel_eye_size","head_body_ratio","body_elongation"]
 
-excluded_columns = ['image_name','split','body_length','body_length_log10',]
-Y_column = ['order_idx','family_idx','genus_idx'] 
+# excluded_columns = ['image_name','split','body_length','body_length_log10',]
+# Y_column = ['order_idx','family_idx','genus_idx'] 
 
 def load_tabular_data(csv_file: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 
@@ -24,13 +24,14 @@ def load_tabular_data(csv_file: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return train, val
 
 class TabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0, seed: int = 6):
+    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0, seed: int = 6, n_featerues: int = 47):
+        super().__init__()
         
         self.data_frame = data_frame
-        assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
+        # assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
         # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
-        features = data_frame[X_columns].values
+        features = data_frame.iloc[:, :n_featerues].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.cpm_augment = copy_past_mask_augmentation
 
