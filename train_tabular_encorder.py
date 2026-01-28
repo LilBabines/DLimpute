@@ -25,9 +25,10 @@ if __name__ == "__main__":
         'embedding_dropout': 0.1,
         'drop_rate': 0.1,
         'n_transformer_blocks': 4,
+        
     }
 
-    lightning_model = TabularModule( **args
+    lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621
                                     )
 
     training_name = "runs/eliot/tabular/first"

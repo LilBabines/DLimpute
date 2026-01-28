@@ -260,7 +260,7 @@ class TabularTransformerEncoder(nn.Module):
     def embedding(self, x, mask_special=None, valid_mask=None):
 
         assert mask_special is not None
-        assert self.num_cat ==0
+        
         # x: (B,T)
         B, T = x.shape
         D = self.con_proj.out_features
@@ -444,7 +444,7 @@ class TabularCLSPredictorHead(nn.Module):
 
 class TabularModule(L.LightningModule):
     def __init__(self, field_lengths_tabular: List[int], lr: float = 1e-5, tabular_embedding_dim: int = 512, 
-                 embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4) -> None:
+                 embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4, order_num_classes=37, family_num_classes=213, genus_num_classes=1899) -> None:
         
         super().__init__()
         self.save_hyperparameters()
@@ -460,9 +460,9 @@ class TabularModule(L.LightningModule):
 
         self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
-        self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=tabular_embedding_dim)
-        self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=tabular_embedding_dim)
-        self.genusPredictor = TabularCLSPredictorHead(num_classes=1899, input_dim=tabular_embedding_dim)
+        self.orderPredictor = TabularCLSPredictorHead(num_classes=order_num_classes, input_dim=tabular_embedding_dim)
+        self.familyPredictor = TabularCLSPredictorHead(num_classes=family_num_classes, input_dim=tabular_embedding_dim)
+        self.genusPredictor = TabularCLSPredictorHead(num_classes=genus_num_classes, input_dim=tabular_embedding_dim)
 
         # --- Losses ---
         self.reg_loss_fn = nn.MSELoss()
@@ -490,22 +490,20 @@ class TabularModule(L.LightningModule):
 
 
         # Classification acc
-        self.train_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=37)
-        self.train_family_acc = torchmetrics.Accuracy(task="multiclass", num_classes=213)
-        self.train_genus_acc = torchmetrics.Accuracy(task="multiclass", num_classes=1899)
+        self.train_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=order_num_classes)
+        self.train_family_acc = torchmetrics.Accuracy(task="multiclass", num_classes=family_num_classes)
+        self.train_genus_acc = torchmetrics.Accuracy(task="multiclass", num_classes=genus_num_classes)
 
-        self.val_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=37)
-        self.val_family_acc = torchmetrics.Accuracy(task="multiclass", num_classes=213)
-        self.val_genus_acc = torchmetrics.Accuracy(task="multiclass", num_classes=1899)
+        self.val_order_acc = torchmetrics.Accuracy(task="multiclass", num_classes=order_num_classes)
+        self.val_family_acc = torchmetrics.Accuracy(task="multiclass", num_classes=family_num_classes)
+        self.val_genus_acc = torchmetrics.Accuracy(task="multiclass", num_classes=genus_num_classes)
+        self.top1_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=order_num_classes)
+        self.top1_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=family_num_classes)
+        self.top1_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=genus_num_classes)
 
-        self.top1_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=37)
-        self.top1_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=213)
-        self.top1_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=1899)
-
-        self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=37)
-        self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=213)
-        self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=1899)
-
+        self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=order_num_classes)
+        self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=family_num_classes)
+        self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=genus_num_classes)
 
 
 
@@ -598,7 +596,7 @@ class TabularModule(L.LightningModule):
             target = x[idx, j].long()
             pred = mask_pred[j][idx]  # (N, card_j)
 
-            loss_j = self.cls_loss_fn(pred, target, reduction="sum")
+            loss_j = self.cls_loss_fn(pred, target)
             total_cat_loss += loss_j
             total_cat_count += idx.sum()
 
