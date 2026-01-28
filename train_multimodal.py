@@ -14,6 +14,7 @@ from torchvision.transforms import (
     RandomGrayscale,
     ColorJitter,
     RandomResizedCrop,
+    Resize,
     Normalize,
 )
 
@@ -34,7 +35,7 @@ if __name__ == "__main__":
             std=(0.229, 0.224, 0.225)),
     ])
     augment_val = Compose([
-        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),   
+        Resize((224, 224)),   
         Normalize(mean=(0.485, 0.456, 0.406),   
             std=(0.229, 0.224, 0.225)),     
     ])
@@ -60,7 +61,7 @@ if __name__ == "__main__":
         'multimodal_transformer_num_layers': 2,
         'temperature': 0.07,
         'lambda_0': 0.5,
-        'num_con_tabular': 30,
+        'field_lengths_tabular': [1]*30,
         'embedding_dropout': 0.1,
         'drop_rate': 0.1,
         'n_transformer_blocks': 4,
@@ -79,7 +80,7 @@ if __name__ == "__main__":
         tabular_pt_checkpoint="runs/tabular/pt_tabular/checkpoints/best-epoch=186.ckpt")
 
 
-    training_name = "runs/multimodal/from_pretrained_1augment__norm_img"
+    training_name = "runs/multimodal/try_teszt_reprod"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

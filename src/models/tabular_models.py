@@ -7,7 +7,7 @@ from typing import Dict, Optional, Tuple, List
 from timm.layers.drop import DropPath 
 from timm.layers.weight_init import trunc_normal_
 
-from torch.optim.lr_scheduler import CosineAnnealingLR
+from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau
 
 import torch
 import torch.nn as nn
@@ -258,6 +258,9 @@ class TabularTransformerEncoder(nn.Module):
             m.bias.data.zero_()
 
     def embedding(self, x, mask_special=None, valid_mask=None):
+
+        assert mask_special is not None
+        assert self.num_cat ==0
         # x: (B,T)
         B, T = x.shape
         D = self.con_proj.out_features
@@ -275,6 +278,8 @@ class TabularTransformerEncoder(nn.Module):
             x_con_raw = x[:, self.num_cat:]
             valid_cat = (x_cat_raw >= 0)
             valid_con = torch.isfinite(x_con_raw)
+
+            assert torch.isfinite(x_con_raw).all() == (~torch.isnan(x_con_raw)).all(), "validity mask for continuous features incorrect"
             valid_mask = torch.cat([valid_cat, valid_con], dim=1)
         else:
             valid_mask = valid_mask.to(dtype=torch.bool, device=x.device)
@@ -305,11 +310,15 @@ class TabularTransformerEncoder(nn.Module):
         idx_con = valid_mask_con & (~mask_special_con)
         if idx_con.any():
             con_x[idx_con] = self.con_proj(x_con[idx_con].unsqueeze(-1))
+ 
 
         assert not torch.isnan(con_x).any(), "NaN in con_x embeddings"
 
         # ---- 3) Concat cat + con ----
         x = torch.cat([cat_x, con_x], dim=1)  # (B, T, D)
+
+        assert (x[mask_special]==self.mask_special_token.expand_as(x)[mask_special]).all(), "mask_special positions not correctly assigned"
+        assert (x[~valid_mask]==self.mask_special_token.expand_as(x)[~valid_mask]).all(), "invalid positions not correctly assigned"
 
         # ---- 4) Concat [CLS] + positions ----
         cls_tokens = self.cls_token.expand(B, 1, D)
@@ -325,7 +334,9 @@ class TabularTransformerEncoder(nn.Module):
 
     
     def forward(self, x: torch.Tensor, mask: torch.Tensor=None, mask_special: torch.Tensor=None) -> torch.Tensor: # pyright: ignore[reportArgumentType]
-        x = self.embedding(x, mask_special=mask_special)
+        assert torch.isnan(x[mask]).all()  # mask: true for missing positions
+
+        x = self.embedding(x, mask_special=mask_special, valid_mask=~mask)
 
         
         if mask is not None:
@@ -576,8 +587,8 @@ class TabularModule(L.LightningModule):
         x:         (B, num_cat)  long
         mask_pred: list[num_cat] of (B, card_j)
         """
-        total_loss = 0.0
-        total_count = 0
+        total_cat_loss = 0.0
+        total_cat_count = 0
 
         for j in range(self.num_cat):
             idx = mask_recon[:, j]
@@ -588,17 +599,17 @@ class TabularModule(L.LightningModule):
             pred = mask_pred[j][idx]  # (N, card_j)
 
             loss_j = self.cls_loss_fn(pred, target, reduction="sum")
-            total_loss += loss_j
-            total_count += idx.sum()
+            total_cat_loss += loss_j
+            total_cat_count += idx.sum()
 
             # ---- update metrics accuracy ----
             self.cat_acc[j].update(pred, target)
             
 
-        if total_count == 0:
+        if total_cat_loss == 0:
             return torch.tensor(0.0, device=x.device)
 
-        return total_loss / total_count
+        return total_cat_loss / total_cat_count
     
     def _compute_classification_loss_and_update_metric(
         self,
@@ -675,7 +686,7 @@ class TabularModule(L.LightningModule):
             targs = torch.cat(self._train_reg_targets).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log("val/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("train/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True)
 
         self._train_reg_preds.clear()
         self._train_reg_targets.clear()
@@ -683,6 +694,7 @@ class TabularModule(L.LightningModule):
     def validation_step(self, batch: Tuple[torch.Tensor, ...], batch_idx: int) -> torch.Tensor:
         x, mask_special, mask, y_order, y_family, y_genus = batch
         outputs = self(x, mask=mask, mask_special=mask_special)
+
         mask_reconstruction = mask_special & ~mask  # (B, F)
 
         con_mask_loss = self._compute_con_mask_loss_and_metric(
@@ -819,8 +831,19 @@ class TabularModule(L.LightningModule):
             optimizer,
             T_max=10,   # nombre d'epochs pour un cycle complet
             eta_min=1e-6 )
-        
-        return { "optimizer": optimizer, "lr_scheduler": scheduler}
+        # plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=3, min_lr=1e-7)
+
+        return {
+            "optimizer": optimizer,
+            # "lr_scheduler": 
+            #     {
+            #         "scheduler": plateau,
+            #         "monitor": "val/loss_total",  # obligatoire
+            #         "interval": "epoch",
+            #         "frequency": 1,
+            #         "name": "plateau",
+            #     },
+        }
 
 if __name__ == "__main__":
 

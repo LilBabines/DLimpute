@@ -311,7 +311,8 @@ def build_model_backbone(backbone_name: str = "vit_small_patch16_224") -> torch.
 def load_backbone_from_ckpt(
     ckpt_path: str,
     backbone: nn.Module ,
-    prefix: str = "model.backbone."
+    prefix: str = "model.backbone.",
+    strict: bool = True,
 ) -> None:
 
     ckpt = torch.load(ckpt_path, map_location="cpu")
@@ -325,7 +326,7 @@ def load_backbone_from_ckpt(
         if k.startswith(prefix)
     }
 
-    missing_keys, unexpected_keys = backbone.load_state_dict(backbone_state, strict=True)
+    missing_keys, unexpected_keys = backbone.load_state_dict(backbone_state, strict=strict)
 
     if missing_keys:
         print("=== Missing keys ===")
