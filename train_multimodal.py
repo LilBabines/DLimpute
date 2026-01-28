@@ -14,6 +14,7 @@ from torchvision.transforms import (
     RandomGrayscale,
     ColorJitter,
     RandomResizedCrop,
+    Resize,
     Normalize,
 )
 
@@ -34,7 +35,7 @@ if __name__ == "__main__":
             std=(0.229, 0.224, 0.225)),
     ])
     augment_val = Compose([
-        RandomResizedCrop((224, 224), scale=(0.6, 1.0)),   
+        Resize((224, 224)),   
         Normalize(mean=(0.485, 0.456, 0.406),   
             std=(0.229, 0.224, 0.225)),     
     ])

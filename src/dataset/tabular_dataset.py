@@ -72,13 +72,13 @@ class TabularDataset(torch.utils.data.Dataset):
         feature = self.features[idx]  
         mask = torch.isnan(feature)
 
-        g = torch.Generator()
-        g.manual_seed(self.base_seed + idx)
+        # g = torch.Generator()
+        # g.manual_seed(self.base_seed + idx)
 
-        random_augment = torch.rand(1, generator=g).item()
+        random_augment = torch.rand(1).item() #, generator=g
         if random_augment < self.cpm_augment:
             # sample a "copy-paste" missingness pattern
-            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,), generator=g).item()]
+            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()]  #
             mask_special = mask | mask_augment
         else:
             # still want missing values to be represented by mask token
