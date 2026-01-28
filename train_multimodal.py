@@ -60,7 +60,7 @@ if __name__ == "__main__":
         'multimodal_transformer_num_layers': 2,
         'temperature': 0.07,
         'lambda_0': 0.5,
-        'num_con_tabular': 30,
+        'field_lengths_tabular': [1]*30,
         'embedding_dropout': 0.1,
         'drop_rate': 0.1,
         'n_transformer_blocks': 4,
@@ -79,7 +79,7 @@ if __name__ == "__main__":
         tabular_pt_checkpoint="runs/tabular/pt_tabular/checkpoints/best-epoch=186.ckpt")
 
 
-    training_name = "runs/multimodal/from_pretrained_1augment__norm_img"
+    training_name = "runs/multimodal/try_teszt_reprod"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

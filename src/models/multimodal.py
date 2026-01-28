@@ -152,9 +152,9 @@ class MultimodalBaseModule(L.LightningModule):
     def load_pretrained_backbone_weights(self,imaging_pt_checkpoint, tabular_pt_checkpoint) -> None:
 
         if imaging_pt_checkpoint is not None:
-            load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pt_checkpoint, prefix="model.backbone.")
+            load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pt_checkpoint, prefix="model.backbone.", strict=False)
         if tabular_pt_checkpoint is not None:
-            load_backbone_from_ckpt(backbone=self.encoder_tabular,ckpt_path=tabular_pt_checkpoint, prefix="encoder.")
+            load_backbone_from_ckpt(backbone=self.encoder_tabular,ckpt_path=tabular_pt_checkpoint, prefix="encoder.", strict=False)
 
 
 
@@ -259,7 +259,7 @@ class MultimodalBaseModule(L.LightningModule):
 
         # 3) Loss élément-par-élément (pas de réduction ici)
         #    smooth_l1_loss avec reduction="none" donne la loss par entrée
-        per_elem = F.smooth_l1_loss( y_pred, y_true_safe,reduction="none", beta=1.0 )
+        per_elem = F.smooth_l1_loss( y_pred.squeeze(), y_true_safe,reduction="none", beta=1.0 )
 
         # 4) Appliquer le mask
         per_elem = per_elem * mask

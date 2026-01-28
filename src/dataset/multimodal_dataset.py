@@ -51,10 +51,10 @@ class ImageTabularDataset(torch.utils.data.Dataset):
             self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
             print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
         else:
-            self.cached_images = torch.zeros(len(self.data_frame), 3, 224, 224)
+            self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
 
             for idx in tqdm(range(len(self.data_frame))):
-                img_name = self.data_frame.iloc[idx]["image_name"].replace('.jpg', '.pt')
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
                 img_path = os.path.join(self.dir_image_path, img_name)
                 image = torch.load(img_path)
                 self.cached_images[idx, ...] = image
