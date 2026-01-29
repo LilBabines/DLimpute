@@ -100,18 +100,19 @@ class Tabular_Datamodule(L.LightningDataModule):
         batch_size: int = 32,
         num_workers: int = 4,
         copy_past_mask_augmentation: float = 0.0,
+        n_features: int = 47,
     ):
         super().__init__()
         self.csv_file = csv_file
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
-
+        self.n_features = n_features
 
     def setup(self, stage: str | None = None):
         train_df, val_df = load_tabular_data(self.csv_file)
-        self.train_dataset = TabularDataset(train_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation)
-        self.val_dataset = TabularDataset(val_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation)
+        self.train_dataset = TabularDataset(train_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation, n_features=self.n_features)
+        self.val_dataset = TabularDataset(val_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation, n_features=self.n_features)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
