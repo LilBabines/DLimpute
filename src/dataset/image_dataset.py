@@ -135,10 +135,10 @@ class ImageX_TabularY_Datamodule(L.LightningDataModule):
 
 def save_preprocess_image(csv_file, img_dir_path, img_dir_out):
     augment = Compose([
-        Resize((224, 224)),
+        Resize((256, 256)),
         ToTensor(),
         # Normalize(mean=(0.485, 0.456, 0.406),
-        #         std=(0.229, 0.224, 0.225)),
+        #         std=(0.229, 0.224, 0.225)),mais bon j'ai li
     ])
 
     import PIL.Image
@@ -150,7 +150,7 @@ def save_preprocess_image(csv_file, img_dir_path, img_dir_out):
     os.makedirs(img_dir_out, exist_ok=True)
 
     for img_name in tqdm(image_names):
-        img_name_pt = img_name.replace('.jpg', '.pt')
+        img_name_pt = img_name.replace('.png', '.pt')
 
         if not os.path.exists(os.path.join(img_dir_out, img_name_pt)):
                 
