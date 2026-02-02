@@ -24,14 +24,14 @@ def load_tabular_data(csv_file: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return train, val
 
 class TabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0, seed: int = 6, n_featerues: int = 47):
+    def __init__(self, data_frame: pd.DataFrame, copy_past_mask_augmentation: float = 0.0, seed: int = 6, n_features: int = 46):
         super().__init__()
         
         self.data_frame = data_frame
         # assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
         # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
-        features = data_frame.iloc[:, :n_featerues].values
+        features = data_frame.iloc[:, :n_features].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.cpm_augment = copy_past_mask_augmentation
 
@@ -100,7 +100,7 @@ class Tabular_Datamodule(L.LightningDataModule):
         batch_size: int = 32,
         num_workers: int = 4,
         copy_past_mask_augmentation: float = 0.0,
-        n_features: int = 47,
+        n_features: int = 46,
     ):
         super().__init__()
         self.csv_file = csv_file

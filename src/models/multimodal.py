@@ -10,7 +10,7 @@ import torchmetrics
 from typing import Any, List, Tuple, Dict
 
 from src.models.tabular_models import Block, TabularTransformerEncoder, TabularMaskPredictorHead, TabularCLSPredictorHead
-from src.models.image_models import load_backbone_from_ckpt, build_model_backbone
+from src.models.image_models import load_backbone_from_ckpt, build_model_backbone, ImageMaskPredictorHead
 from src.models.utils import CLIPLoss
 
 
@@ -85,7 +85,6 @@ class MultimodalBaseModule(L.LightningModule):
         self.pooled_dim = self.encoder_imaging.embed_dim 
 
         # self.projector_embedding_imaging = nn.Linear(self.pooled_dim, self.hparams.embedding_dim)
-
         self.projector_cls_imaging = SimCLRProjectionHead(self.pooled_dim, self.hparams.embedding_dim, self.hparams.projection_dim)
 
     def initialize_tabular_encoder_and_projector(self) -> None:
@@ -102,7 +101,9 @@ class MultimodalBaseModule(L.LightningModule):
     def initialize_multimodal_encoder_and_predictor(self) -> None:
 
         self.encoder_multimodal = MultimodalTransformerEncoder(self.hparams)
-        self.predictor_tabular = TabularMaskPredictorHead(self.hparams.field_lengths_tabular)
+        self.predictor_tabular_multi = TabularMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.multimodal_embedding_dim)
+        self.predictor_tabular_tab = TabularMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.tabular_embedding_dim)
+        self.predictor_tabular_img = ImageMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.img_embedding_dim)
 
         self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=self.hparams.tabular_embedding_dim)
         self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=self.hparams.tabular_embedding_dim)
@@ -162,8 +163,8 @@ class MultimodalBaseModule(L.LightningModule):
         """
         Generates encoding of multimodal data. Pick Clstoken
         """
-        _, image_features = self.forward_imaging(x)
-        _, tabular_features = self.forward_tabular(tabular)
+        _,image_features,_ = self.forward_imaging(x)
+        _, tabular_features,_ = self.forward_tabular(tabular)
 
         multimodal_features = self.encoder_multimodal(x=tabular_features, image_features=image_features)
         return multimodal_features[:,0,:]
@@ -171,10 +172,13 @@ class MultimodalBaseModule(L.LightningModule):
     def forward_imaging(self, x: torch.Tensor) -> torch.Tensor:
 
         tokens = self.encoder_imaging.forward_features(x)  # [B, N+1, D]
-        z = tokens[:, 0]          # CLS token
+        z_cls = tokens[:, 0]          # CLS token
         y = tokens[:, 1:]         # patch tokens
-        z = self.projector_cls_imaging(z)
-        return z, y
+        z_sim = self.projector_cls_imaging(z_cls)
+
+        mask_pred = self.predictor_tabular_img(tokens)
+
+        return z_sim, y, mask_pred
 
 
     def forward_tabular(self, x: torch.Tensor, mask: torch.Tensor=None, mask_special: torch.Tensor=None) -> torch.Tensor:
@@ -186,7 +190,9 @@ class MultimodalBaseModule(L.LightningModule):
         # (B,N1,C) and (B,N2,1)
         z = self.projector_tabular(y[:,0,:])
         # projected feature, original feature
-        return z, y
+
+        mask_pred = self.predictor_tabular_tab(y)
+        return z, y, mask_pred
 
     def forward_multimodal(self, tabular_features: torch.Tensor, image_features: torch.Tensor) -> torch.Tensor:
         """
@@ -195,7 +201,7 @@ class MultimodalBaseModule(L.LightningModule):
         y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
         assert not torch.isnan(y).any(), "NaN in multimodal encoder output"
 
-        con_z, cat_z = self.predictor_tabular(y)
+        con_z, cat_z = self.predictor_tabular_multi(y)
 
         z_order = self.orderPredictor(y)
         z_family = self.familyPredictor(y)

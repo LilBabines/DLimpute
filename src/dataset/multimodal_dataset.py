@@ -1,35 +1,23 @@
 import lightning as L
 import torch
 import pandas as pd
+import ast
 import os
 from tqdm.auto import tqdm
 
-X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","total_weight",
-             "min_caudalpeduncle_width","max_fish_width","lower_jaw_length","mouth_width",
-             "min_caudalpeduncle_depth","max_body_depth","head_depth","standard_length",
-             "food_troph","growth_rate","rel_max_length","pectoral_fin_size","caudal_ped_ratio",
-             "body_length_unspecified","pectoral_fin_vert_pos","length_weight_coef_a",
-             "length_weight_coef_b","trophic","body_length_total_max","body_length_standard_max",
-             "oral_gape_pos","vertical_eye_pos","rel_eye_size","head_body_ratio","body_elongation"]
-
-excluded_columns = ['image_name','split','body_length','body_length_log10',]
-Y_column = ['order_idx','family_idx','genus_idx'] 
 
 
 class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, augment=None, stage='train', copy_past_mask_augmentation: float = 0.0, seed = 6):
+    def __init__(self, data_frame_path, dir_image_path, n_features=46, augment=None, stage='train', copy_past_mask_augmentation: float = 1, seed = 6):
 
         data_frame = pd.read_csv(data_frame_path)
 
         if stage in ['train', 'val']:
             data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
     
-        assert all(col in data_frame.columns for col in X_columns), "Some feature columns are missing in the DataFrame."
-        # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
-
         self.data_frame = data_frame
         
-        features = self.data_frame[X_columns].values
+        features = self.data_frame.iloc[:, :n_features].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.cpm_augment = copy_past_mask_augmentation
 
@@ -43,24 +31,25 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         self.dir_image_path = dir_image_path
         dirname_image = os.path.dirname(self.dir_image_path)
 
-        self.base_seed = seed        
+        self.base_seed = seed
 
+        self.idx_img = {i: [] for i in range(len(self.data_frame))}
+        n_img = 0   
+        self.cached_images = None
         print("Caching images into memory...")
-        if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
-
-            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
-            print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
-        else:
-            self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
-
-            for idx in tqdm(range(len(self.data_frame))):
-                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-                img_path = os.path.join(self.dir_image_path, img_name)
-                image = torch.load(img_path)
-                self.cached_images[idx, ...] = image
-            print("Caching completed.")
-            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
-            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
+        for idx, row in self.data_frame.iterrows():
+            img_paths = ast.literal_eval(row["image_name"])
+            for img_path in img_paths:
+                img_name = img_path.replace('.png', '.pt')
+                img_full_path = os.path.join(self.dir_image_path, img_name)
+                self.idx_img[idx].append(n_img)
+                n_img += 1
+                
+                image = torch.load(img_full_path)
+                self.cached_images = torch.cat([self.cached_images, image.unsqueeze(0)]) if self.cached_images is not None else image.unsqueeze(0)
+        print("Caching completed.")
+        # print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+        # torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
 
         self.augment = augment
 
@@ -101,13 +90,13 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         mask = torch.isnan(feature)
 
 
-        g = torch.Generator()
-        g.manual_seed(self.base_seed + idx)
+        # g = torch.Generator()
+        # g.manual_seed(self.base_seed + idx)
 
-        random_augment = torch.rand(1, generator=g).item()
+        random_augment = torch.rand(1).item() # , generator=g
         if random_augment < self.cpm_augment:
             # sample a "copy-paste" missingness pattern
-            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,), generator=g).item()]
+            mask_augment = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()] #, generator=g
             mask_special = mask | mask_augment
         else:
             # still want missing values to be represented by mask token
@@ -119,12 +108,17 @@ class ImageTabularDataset(torch.utils.data.Dataset):
 
         assert feature[mask_special & ~mask].isnan().any() == False, "mask_special should cover all true missing values."
 
-        image = self.cached_images[idx]
-        if self.augment is not None:
-            image = self.augment(image)
+
+        # randomly choose one image among available images for this sample
+        img_idx_list = self.idx_img[idx]
+        if len(img_idx_list) == 0:
+            image = None
+        else :
+            chosen_img_idx = img_idx_list[torch.randint(0, len(img_idx_list), (1,)).item()]
+            image = self.cached_images[chosen_img_idx]
+            if self.augment is not None:
+                image = self.augment(image)
         
-
-
         return  image, feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
         
 
@@ -139,6 +133,7 @@ class ImageTabularDatamodule(L.LightningDataModule):
         batch_size: int = 32,
         num_workers: int = 8,
         copy_past_mask_augmentation: float = 1,
+        n_features: int = 46,
     ):
         super().__init__()
         # self.save_hyperparameters()
@@ -149,12 +144,12 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
-
+        self.n_features = n_features
 
     def setup(self, stage: str | None = None):
 
-        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train)
-        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val)
+        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train, n_features=self.n_features)
+        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val, n_features=self.n_features)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(

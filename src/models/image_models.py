@@ -4,74 +4,63 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchmetrics
 from torch.optim.lr_scheduler import CosineAnnealingLR
+from typing import List, Tuple, Dict
+from src.models.utils import CLSPredictorHead
 
 
 
-class ImageRegClassifModule(L.LightningModule):
+class ImageModule(L.LightningModule):
 
-    def __init__(self, lr: float = 1e-5, lambda_reg: float = 1.0, lambda_classif: float = 1.0, **model_kwargs):
+    def __init__(self, field_lengths_tabular:List[int], lr: float = 1e-5, 
+                 order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
+                 backbone_name: str = "vit_small_patch16_224",):
         super().__init__()
         self.save_hyperparameters()
         
-        self.model = model_builder(**model_kwargs)
-        self.lr = lr
-        self.lambda_reg = lambda_reg
-        self.lambda_classif = lambda_classif
-        # self.criterion_reg = torch.nn.MSELoss()
-        self.criterion_reg = torch.nn.SmoothL1Loss()
-        self.criterion_clf = torch.nn.CrossEntropyLoss()
+        #-------------- Model ---------------
+        self.model = build_model_backbone(backbone_name=backbone_name)
+        self.output_img_dim = self.model.embed_dim  # timm: dimension embedding
 
-        self.metric_clf_genus = torchmetrics.Accuracy(task="multiclass", num_classes=1899)
-        self.metric_clf_family = torchmetrics.Accuracy(task="multiclass", num_classes=213)
-        self.metric_clf_order = torchmetrics.Accuracy(task="multiclass", num_classes=37)
+        self.maskPredictor = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_embedding_dim=self.output_img_dim)
+        self.num_cat = self.maskPredictor.num_cat
+        self.num_con = self.maskPredictor.num_con
 
-        self.metric_reg_r2 = torchmetrics.R2Score()
-
-        self._val_reg_preds = []
-        self._val_reg_targets = []
-
-        self._train_reg_preds = []
-        self._train_reg_targets = []
+        self.orderPredictor = CLSPredictorHead(num_classes=order_num_classes, input_dim=self.output_img_dim)
+        self.familyPredictor = CLSPredictorHead(num_classes=family_num_classes, input_dim=self.output_img_dim)
+        self.genusPredictor = CLSPredictorHead(num_classes=genus_num_classes, input_dim=self.output_img_dim)
 
 
+        # --- Losses ---
+        self.reg_loss_fn = nn.MSELoss()
+        self.cls_loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
 
-    def _compute_reg_loss(self, y_true: torch.Tensor,
-                          y_pred: torch.Tensor,
-                          mask: torch.Tensor | None = None) -> torch.Tensor:
-        """
-        Calcule une SmoothL1 (Huber) uniquement sur les targets valides (non-NaN).
-        
-        Args:
-            y_true: (B, 30) ou (..., 30) - peut contenir des NaN
-            y_pred: même shape que y_true
-            mask: bool ou 0/1 même shape que y_true (True = on garde). Si None, on construit mask = ~isnan(y_true).
-        
-        Returns:
-            loss scalaire (tensor)
-        """
+        # --- Metrics (par stage) ---
+        self.stage_metrics = nn.ModuleDict({
+            "tr": self._make_metrics(field_lengths_tabular, order_num_classes, family_num_classes, genus_num_classes),
+            "va":   self._make_metrics(field_lengths_tabular, order_num_classes, family_num_classes, genus_num_classes),
+        })
 
-        # 1) Construire/normaliser le mask
-        if mask is None:
-            mask = ~torch.isnan(y_true)
-        else:
-            mask = mask.bool()
+        # buffers pour R2 reconstruction (par stage)
+        self._reg_buf = {
+            "tr": {"preds": [], "targs": []},
+            "va":   {"preds": [], "targs": []},
+        }
 
-        # 2) Remplacer les NaN pour éviter des NaN dans le calcul (même si masqué)
-        #    (important si quelqu'un fait des ops avant masking)
-        y_true_safe = torch.nan_to_num(y_true, nan=0.0)
+    def _make_metrics(self, field_lengths_tabular, order_c, family_c, genus_c):
+        # cat acc par colonne cat
+        cat_lengths = [field_lengths_tabular[i] for i in range(self.num_cat)]
+        cat_acc = nn.ModuleList([
+            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+            for card in cat_lengths
+        ])
 
-        # 3) Loss élément-par-élément (pas de réduction ici)
-        #    smooth_l1_loss avec reduction="none" donne la loss par entrée
-        per_elem = F.smooth_l1_loss( y_pred, y_true_safe,reduction="none", beta=1.0 )
-
-        # 4) Appliquer le mask
-        per_elem = per_elem * mask
-
-        # 5) Réduction (mean = moyenne sur le nb d'éléments valides)
-        denom = mask.sum().clamp_min(1)  # évite division par 0
-        per_elem = per_elem.sum() / denom
-        
-        return per_elem
+        return nn.ModuleDict({
+            "mask_mse": torchmetrics.MeanSquaredError(),
+            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=order_c),
+            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=family_c),
+            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=genus_c),
+            "cat_acc": cat_acc,
+        })
     
      # ---------- util: R2 safe ----------
     @staticmethod
@@ -94,173 +83,207 @@ class ImageRegClassifModule(L.LightningModule):
 
         return 1.0 - (ss_res / ss_tot)
     
+    # ---------- losses helpers ----------
+    def _con_mask_loss(self, x_con, con_pred, recon_mask_con, stage: str):
+        if not recon_mask_con.any():
+            return x_con.new_zeros(())
+
+        x_target = x_con[recon_mask_con]  # (N,1) .unsqueeze(-1)
+        x_hat = con_pred[recon_mask_con]
+        loss = self.reg_loss_fn(x_hat, x_target)
+
+        # metrics + buffer R2
+        self._reg_buf[stage[0:2]]["preds"].append(x_hat.detach())
+        self._reg_buf[stage[0:2]]["targs"].append(x_target.detach())
+        self.stage_metrics[stage[0:2]]["mask_mse"].update(x_hat, x_target)
+        return loss
+
+    def _cat_mask_loss(self, x_cat, cat_pred_list, recon_mask_cat, stage: str):
+        total_loss = 0.0
+        total_count = 0
+
+        cat_acc_list = self.stage_metrics[stage[0:2]]["cat_acc"]
+
+        for j in range(self.num_cat):
+            idx = recon_mask_cat[:, j]
+            if idx.sum() == 0:
+                continue
+
+            target = x_cat[idx, j].long()
+            pred = cat_pred_list[j][idx]
+            loss_j = self.cls_loss_fn(pred, target)
+
+            total_loss += loss_j
+            total_count += idx.sum()
+
+            cat_acc_list[j].update(pred, target)
+
+        if total_count == 0:
+            return torch.tensor(0.0, device=x_cat.device)
+        return total_loss / total_count
+
+    def _cls_loss(self, logits, targets, metric):
+        valid_idx = targets != -1
+
+        if valid_idx.sum() == 0:
+            return logits.new_zeros(())
         
+        loss = self.cls_loss_fn(logits[valid_idx], targets[valid_idx])
+        metric.update(logits[valid_idx], targets[valid_idx])
+        return loss
+    
 
     def forward(self, x):
-        return self.model(x)
 
-    # ---------- steps ----------
+        enc_out = self.model.forward_features(x)
+        # mask predictor
+        con_mask_pred, cat_mask_pred = self.maskPredictor(enc_out)
+
+        return {"con_mask_pred": con_mask_pred, "cat_mask_pred": cat_mask_pred,
+                "order_logits": self.orderPredictor(enc_out),
+                "family_logits": self.familyPredictor(enc_out),
+                "genus_logits": self.genusPredictor(enc_out), }
+
+    def step(self, batch: Tuple[torch.Tensor, ...], stage: str):
+
+        image,tabular, mask_special, mask, y_order, y_family, y_genus = batch
+        out = self.forward(image)
+
+        recon_mask = mask_special & ~mask
+        recon_mask_cat = recon_mask[:, :self.num_cat]
+        recon_mask_con = recon_mask[:, self.num_cat:]
+
+        m = self.stage_metrics[stage[0:2]]
+
+        # mask losses
+        con_loss = self._con_mask_loss(tabular[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
+        cat_loss = self._cat_mask_loss(tabular[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage)
+        mask_loss = con_loss + cat_loss
+
+        # cls losses
+        loss_order = self._cls_loss(out["order_logits"], y_order, m["order_acc"])
+        loss_family = self._cls_loss(out["family_logits"], y_family, m["family_acc"])
+        loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"])
+
+        total = loss_order + loss_family + loss_genus + mask_loss
+
+        logs_losses = {
+            f"{stage}/loss_total": total,
+            f"{stage}/loss_mask": mask_loss,
+            f"{stage}/loss_order": loss_order,
+            f"{stage}/loss_family": loss_family,
+            f"{stage}/loss_genus": loss_genus,
+        }
+
+        logs_metrics = {
+            f"{stage}/mask_mse": m["mask_mse"],
+            f"{stage}/acc_order": m["order_acc"],
+            f"{stage}/acc_family": m["family_acc"],
+            f"{stage}/acc_genus": m["genus_acc"],
+        }
+
+        return total, logs_losses, logs_metrics, tabular.size(0)
+    
+
+    # ---------- Lightning hooks ----------
     def training_step(self, batch, batch_idx):
-        image, features, order, family, genus = batch
-        y_clf_hat, y_reg_hat = self(image)
-
-        mask = torch.isfinite(features)
-
-        loss_reg = self._compute_reg_loss(features, y_reg_hat, mask)
-        loss_clf_order  = self.criterion_clf(y_clf_hat["order"],  order)
-        loss_clf_family = self.criterion_clf(y_clf_hat["family"], family)
-        loss_clf_genus  = self.criterion_clf(y_clf_hat["genus"],  genus)
-        loss_clf = ((loss_clf_order + loss_clf_family + loss_clf_genus) / 3.0) * self.lambda_classif
-
-        loss = loss_clf + loss_reg * self.lambda_reg
-
-        # ---- logs train : sur step + epoch (utile)
-        self.log("train/loss_reg", loss_reg, on_step=True, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-        self.log("train/loss_clf", loss_clf, on_step=True, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-        self.log("train/loss",     loss,     on_step=True, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-
-        self.log("train/loss_clf_order",  loss_clf_order,  on_step=True, on_epoch=True, batch_size=image.size(0))
-        self.log("train/loss_clf_family", loss_clf_family, on_step=True, on_epoch=True, batch_size=image.size(0))
-        self.log("train/loss_clf_genus",  loss_clf_genus,  on_step=True, on_epoch=True, batch_size=image.size(0))
-
-        # ---- (optionnel) R2 train sur epoch uniquement (accumuler)
-        if mask.any():
-            self._train_reg_preds.append(y_reg_hat[mask].detach())
-            self._train_reg_targets.append(features[mask].detach())
-
+        loss, logs_losses, logs_metrics, bs = self.step(batch, "train")
+        self.log_dict(logs_losses, on_step=False, on_epoch=True, logger=True, batch_size=bs)
+        self.log_dict(logs_metrics, on_step=False, on_epoch=True, prog_bar=True, logger=True, batch_size=bs)
         return loss
-
-    def on_train_epoch_end(self):
-        if len(self._train_reg_targets) == 0:
-            r2 = torch.tensor(float("nan"), device=self.device)
-        else:
-            preds = torch.cat(self._train_reg_preds).flatten()
-            targs = torch.cat(self._train_reg_targets).flatten()
-            r2 = self._safe_r2(preds, targs)
-
-        self.log("train/r2_reg", r2, on_step=False, on_epoch=True, prog_bar=True)
-
-        self._train_reg_preds.clear()
-        self._train_reg_targets.clear()
 
     def validation_step(self, batch, batch_idx):
-        image, features, order, family, genus = batch
-        y_clf_hat, y_reg_hat = self(image)
-
-        mask = torch.isfinite(features)
-
-        loss_reg = self._compute_reg_loss(features, y_reg_hat, mask)
-        loss_clf_order  = self.criterion_clf(y_clf_hat["order"],  order)
-        loss_clf_family = self.criterion_clf(y_clf_hat["family"], family)
-        loss_clf_genus  = self.criterion_clf(y_clf_hat["genus"],  genus)
-        loss_clf = (loss_clf_order + loss_clf_family + loss_clf_genus) / 3.0
-
-        loss = loss_clf + loss_reg
-
-        # ---- logs val : plutôt on_epoch
-        self.log("val/loss_reg", loss_reg, on_step=False, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-        self.log("val/loss_clf", loss_clf, on_step=False, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-        self.log("val/loss",     loss,     on_step=False, on_epoch=True, prog_bar=True, batch_size=image.size(0))
-
-        self.log("val/loss_clf_order",  loss_clf_order,  on_step=False, on_epoch=True, batch_size=image.size(0))
-        self.log("val/loss_clf_family", loss_clf_family, on_step=False, on_epoch=True, batch_size=image.size(0))
-        self.log("val/loss_clf_genus",  loss_clf_genus,  on_step=False, on_epoch=True, batch_size=image.size(0))
-
-        # ---- accumuler pour R2 epoch
-        if mask.any():
-            self._val_reg_preds.append(y_reg_hat[mask].detach())
-            self._val_reg_targets.append(features[mask].detach())
-
-        # classification metrics (si tu utilises torchmetrics pour accuracy, garde ça ici)
-        self.metric_clf_order.update(y_clf_hat["order"], order)
-        self.metric_clf_family.update(y_clf_hat["family"], family)
-        self.metric_clf_genus.update(y_clf_hat["genus"], genus)
-
+        loss, logs_losses, logs_metrics, bs = self.step(batch, "val")
+        self.log_dict(logs_losses, on_step=False, on_epoch=True, logger=True, sync_dist=True, batch_size=bs)
+        self.log_dict(logs_metrics, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True, batch_size=bs)
         return loss
 
-    def on_validation_epoch_end(self):
-        # R2 safe
-        if len(self._val_reg_targets) == 0:
+    def _log_r2_and_clear(self, stage: str):
+        buf = self._reg_buf[stage[0:2]]
+        if len(buf["targs"]) == 0:
             r2 = torch.tensor(float("nan"), device=self.device)
         else:
-            preds = torch.cat(self._val_reg_preds).flatten()
-            targs = torch.cat(self._val_reg_targets).flatten()
+            preds = torch.cat(buf["preds"]).flatten()
+            targs = torch.cat(buf["targs"]).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log("val/r2_reg", r2, on_step=False, on_epoch=True, prog_bar=True)
+        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
+        buf["preds"].clear()
+        buf["targs"].clear()
 
-        self._val_reg_preds.clear()
-        self._val_reg_targets.clear()
+    def on_train_epoch_end(self):
+        self._log_r2_and_clear("train")
 
-        # log accuracies (torchmetrics gère compute/reset via Lightning)
-        self.log("val/accuracy_order",  self.metric_clf_order,  on_step=False, on_epoch=True, prog_bar=True)
-        self.log("val/accuracy_family", self.metric_clf_family, on_step=False, on_epoch=True, prog_bar=True)
-        self.log("val/accuracy_genus",  self.metric_clf_genus,  on_step=False, on_epoch=True, prog_bar=True)
+    def on_validation_epoch_end(self):
+        self._log_r2_and_clear("val")
+
+
 
     def configure_optimizers(self): # type: ignore
 
-        optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
+        optimizer = torch.optim.AdamW(self.parameters(), lr=self.hparams.lr, weight_decay=1e-2)
         scheduler = CosineAnnealingLR(
             optimizer,
             T_max=10,   # nombre d'epochs pour un cycle complet
             eta_min=1e-6 )
         return { "optimizer": optimizer, "lr_scheduler": scheduler}
 
-class MLP(nn.Module):
-    def __init__(self, input_dim: int, output_dim: int, hidden_dims=(256,), dropout=0.1, act="gelu"):
-        super().__init__()
-        act_layer = nn.GELU if act == "gelu" else nn.ReLU
 
-        layers = []
-        prev = input_dim
-        for h in hidden_dims:
-            layers += [
-                nn.Linear(prev, h),
-                nn.LayerNorm(h),
-                act_layer(),
-                nn.Dropout(dropout),
-            ]
-            prev = h
+class ImageMaskPredictorHead(nn.Module):
+    '''Masked Tabular Reconstruction from image embeddings CLS'''
+    def __init__(self, field_lengths_tabular: List[int],input_embedding_dim: int = 384) -> None:
+        super(ImageMaskPredictorHead, self).__init__()
 
-        layers.append(nn.Linear(prev, output_dim))
-        self.network = nn.Sequential(*layers)
+        self.input_embedding_dim = input_embedding_dim  #args.tabular_embedding_dim
+       
+        self.field_lengths_tabular = field_lengths_tabular
+        self.cat_lengths_tabular = []
+        self.con_lengths_tabular = []
+        self.cat_classifiers_head = nn.ModuleList()
 
-    def forward(self, x):
-        return self.network(x)
+        for x in self.field_lengths_tabular:
+            if x == 1:
+                self.con_lengths_tabular.append(x) 
+            else:
+                self.cat_lengths_tabular.append(x)
+                #categorical classifier head
+                self.cat_classifiers_head.append(nn.Linear(self.input_embedding_dim, x, bias=True))
 
-    
-
-class ModelHeads_cls_reg(torch.nn.Module):
-    def __init__(self, backbone, num_classes=(37,213,1899), num_regression_outputs=30):
-        super().__init__()
-        self.backbone = backbone
-
-        D = backbone.num_features  # timm: dimension embedding
-
-        # classif sur CLS
-        self.classifier_order  = MLP(input_dim=D, output_dim=num_classes[0], hidden_dims=[])
-        self.classifier_family = MLP(input_dim=D + num_classes[0], output_dim=num_classes[1], hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=D + num_classes[0] + num_classes[1], output_dim=num_classes[2], hidden_dims=[])
-
-        # régression sur mean-pool patchs (ou concat CLS+mean pour booster)
-        self.regressor = MLP(input_dim=2*D, output_dim=num_regression_outputs, hidden_dims=[D])
-
-    def forward(self, x):
-
-        tokens = self.backbone.forward_features(x)      # B, N+1, D (cas ViT timm)
-
-        z_cls = tokens[:, 0, :]                         # B, D
-        z_reg = tokens[:, 1:, :].mean(dim=1)            # B, D  (mean patch tokens)
-
-        # heads
-        y_reg = self.regressor(torch.cat([z_cls, z_reg], dim=1))
-
-        y_order  = self.classifier_order(z_cls)
-        y_family = self.classifier_family(torch.cat([z_cls, y_order.detach()], dim=1))
-        y_genus  = self.classifier_genus(torch.cat([z_cls, y_order.detach(), y_family.detach()], dim=1))
+        self.num_con = len(self.con_lengths_tabular)
+        self.num_cat = len(self.cat_lengths_tabular)
+        self.num_unique_cat = sum(self.cat_lengths_tabular)
+                
+        # continuous regessor
+        self.con_regressor = nn.Linear(self.input_embedding_dim, self.num_con, bias=True)
 
 
-        return {"order": y_order, "family": y_family, "genus": y_genus}, y_reg
+        self.apply(self._init_weights)
+
+    def _init_weights(self, m):
+        if isinstance(m, (nn.Linear, nn.Embedding)):
+            m.weight.data.normal_(mean=0.0, std=.02)
+        elif isinstance(m, nn.LayerNorm):
+            m.bias.data.zero_()
+            m.weight.data.fill_(1.0)
+        if isinstance(m, nn.Linear) and m.bias is not None:
+            m.bias.data.zero_()
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # remove clstoken
+
+        x_cls = x[:,0,:]
+        # x_mean_pool = x[:,1:,:].mean(dim=1)
+        # x = torch.cat([x_cls, x_mean_pool], dim=1).unsqueeze(1)
+
+
+        # continuous regessor
+        con_x = self.con_regressor(x_cls)
+
+
+        # categorical classifier
+        cat_x = [head(x_cls) for i, head in enumerate(self.cat_classifiers_head)]
+        return con_x, cat_x
+   
 
 def build_model_backbone(backbone_name: str = "vit_small_patch16_224") -> torch.nn.Module:
 
@@ -340,15 +363,6 @@ def load_backbone_from_ckpt(
 
     print(f"Loaded backbone weights from {ckpt_path}.")
 
-
-
-def model_builder(backbone_name="vit_small_patch16_224",num_classes: tuple = (37,213,1899), num_regression_outputs: int = 30) -> ModelHeads_cls_reg:
-
-    backbone = build_model_backbone(backbone_name=backbone_name)
-
-    return ModelHeads_cls_reg( backbone=backbone, #type: ignore
-        num_classes=num_classes,
-        num_regression_outputs=num_regression_outputs, )
 
 if __name__ == "__main__":
     # Example usage

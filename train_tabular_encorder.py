@@ -16,6 +16,7 @@ if __name__ == "__main__":
         csv_file="datasets/eliot/eliot_features_preprocessed_v0.csv",
         batch_size=256,
         copy_past_mask_augmentation=0.5,
+        n_features=46,
     )
 
     args = {
@@ -25,13 +26,12 @@ if __name__ == "__main__":
         'embedding_dropout': 0.1,
         'drop_rate': 0.1,
         'n_transformer_blocks': 4,
-        
     }
 
     lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621
                                     )
 
-    training_name = "runs/eliot/tabular/first"
+    training_name = "runs/eliot/tabular/chat_gpt_magic"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
