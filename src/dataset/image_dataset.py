@@ -10,7 +10,7 @@ from torchvision.transforms import Compose, Resize, ToTensor
 
 
 class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, n_features=46, augment=None, stage='train', copy_past_mask_augmentation: float = 1, seed = 6):
+    def __init__(self, data_frame_path, dir_image_path, n_features, stage, augment=None, copy_past_mask_augmentation: float = 1, seed = 6):
 
         data_frame = pd.read_csv(data_frame_path)
 
@@ -36,8 +36,9 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         self.cached_images = torch.zeros_like(torch.empty(len(self.data_frame), 3, 256, 256))
         print("Caching images into memory...")
 
-        if os.path.exists(os.path.join(dirname_image, f'cached_image_pretrain_{stage}.pt')):
-            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_image_pretrain_{stage}.pt'))
+        if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
+        # if False:
+            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
             print("Loaded cached images from disk.")
         
         else :
@@ -51,8 +52,8 @@ class ImageTabularDataset(torch.utils.data.Dataset):
                 self.cached_images[idx] = image
                     
             print("Caching completed.")
-            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_image_pretrain_{stage}.pt'))
-            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_image_pretrain_{stage}.pt'))
+            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
+            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
 
         self.augment = augment
 

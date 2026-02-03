@@ -26,8 +26,8 @@ class ImageModule(L.LightningModule):
         self.num_con = self.maskPredictor.num_con
 
         self.orderPredictor = CLSPredictorHead(num_classes=order_num_classes, input_dim=self.output_img_dim)
-        self.familyPredictor = CLSPredictorHead(num_classes=family_num_classes, input_dim=self.output_img_dim)
-        self.genusPredictor = CLSPredictorHead(num_classes=genus_num_classes, input_dim=self.output_img_dim)
+        self.familyPredictor = CLSPredictorHead(num_classes=family_num_classes, input_dim=self.output_img_dim+order_num_classes)
+        self.genusPredictor = CLSPredictorHead(num_classes=genus_num_classes, input_dim=self.output_img_dim+order_num_classes+family_num_classes)
 
 
         # --- Losses ---
@@ -126,6 +126,7 @@ class ImageModule(L.LightningModule):
         valid_idx = targets != -1
 
         if valid_idx.sum() == 0:
+            print("empty cls loss batch")
             return logits.new_zeros(())
         
         loss = self.cls_loss_fn(logits[valid_idx], targets[valid_idx])
@@ -136,13 +137,20 @@ class ImageModule(L.LightningModule):
     def forward(self, x):
 
         enc_out = self.model.forward_features(x)
+
+        z_cls = enc_out[:, 0, :]                         # B, D
+        z_reg = enc_out[:, 1:, :].mean(dim=1)
         # mask predictor
-        con_mask_pred, cat_mask_pred = self.maskPredictor(enc_out)
+        con_mask_pred, cat_mask_pred = self.maskPredictor(z_reg)
+
+        logits_order = self.orderPredictor(z_cls)
+        logits_family = self.familyPredictor(torch.concat([z_cls, logits_order], dim=1))
+        logits_genus = self.genusPredictor(torch.concat([z_cls, logits_order, logits_family], dim=1))
 
         return {"con_mask_pred": con_mask_pred, "cat_mask_pred": cat_mask_pred,
-                "order_logits": self.orderPredictor(enc_out),
-                "family_logits": self.familyPredictor(enc_out),
-                "genus_logits": self.genusPredictor(enc_out), }
+                "order_logits": logits_order,
+                "family_logits": logits_family,
+                "genus_logits": logits_genus, }
 
     def step(self, batch: Tuple[torch.Tensor, ...], stage: str):
 
@@ -155,28 +163,28 @@ class ImageModule(L.LightningModule):
 
         m = self.stage_metrics[stage[0:2]]
 
-        # mask losses
-        con_loss = self._con_mask_loss(tabular[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
-        cat_loss = self._cat_mask_loss(tabular[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage)
-        mask_loss = con_loss + cat_loss
+        # # mask losses
+        # con_loss = self._con_mask_loss(tabular[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
+        # cat_loss = self._cat_mask_loss(tabular[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage)
+        # mask_loss = con_loss + cat_loss
 
         # cls losses
         loss_order = self._cls_loss(out["order_logits"], y_order, m["order_acc"])
         loss_family = self._cls_loss(out["family_logits"], y_family, m["family_acc"])
         loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"])
 
-        total = loss_order + loss_family + loss_genus + mask_loss
+        total = loss_order + loss_family + loss_genus #+ mask_loss
 
         logs_losses = {
             f"{stage}/loss_total": total,
-            f"{stage}/loss_mask": mask_loss,
+            # f"{stage}/loss_mask": mask_loss,
             f"{stage}/loss_order": loss_order,
             f"{stage}/loss_family": loss_family,
             f"{stage}/loss_genus": loss_genus,
         }
 
         logs_metrics = {
-            f"{stage}/mask_mse": m["mask_mse"],
+            # f"{stage}/mask_mse": m["mask_mse"],
             f"{stage}/acc_order": m["order_acc"],
             f"{stage}/acc_family": m["family_acc"],
             f"{stage}/acc_genus": m["genus_acc"],
@@ -207,7 +215,7 @@ class ImageModule(L.LightningModule):
             targs = torch.cat(buf["targs"]).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
+        # self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
         buf["preds"].clear()
         buf["targs"].clear()
 
@@ -271,17 +279,16 @@ class ImageMaskPredictorHead(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # remove clstoken
 
-        x_cls = x[:,0,:]
+        # x_cls = x[:,0,:]
         # x_mean_pool = x[:,1:,:].mean(dim=1)
         # x = torch.cat([x_cls, x_mean_pool], dim=1).unsqueeze(1)
 
 
         # continuous regessor
-        con_x = self.con_regressor(x_cls)
-
+        con_x = self.con_regressor(x)
 
         # categorical classifier
-        cat_x = [head(x_cls) for i, head in enumerate(self.cat_classifiers_head)]
+        cat_x = [head(x) for i, head in enumerate(self.cat_classifiers_head)]
         return con_x, cat_x
    
 

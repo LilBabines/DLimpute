@@ -65,11 +65,9 @@ class CLSPredictorHead(nn.Module):
             m.bias.data.zero_()
         
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # use clstoken
-        cls_x = x[:,0,:]
 
         # classifier
-        logits = self.predictor(cls_x)
+        logits = self.predictor(x)
         return logits
 
 

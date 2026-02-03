@@ -22,13 +22,13 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     # test dataset
 
-    csv_path = "datasets/eliot/image_trait.csv"
-    dir_image_path = "datasets/eliot"
+    csv_path = "datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv"
+    dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
 
     augment_train = Compose([
         RandomResizedCrop((224, 224), scale=(0.8, 1.0)),
         RandomVerticalFlip(p=0.5),
-        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),
+        ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1, hue=0.1),
         RandomGrayscale(p=0.2),
         Normalize(mean=(0.485, 0.456, 0.406),
                 std=(0.229, 0.224, 0.225)),
@@ -46,34 +46,34 @@ if __name__ == "__main__":
         augment_train=augment_train,
         augment_val=augment_val,
         copy_past_mask_augmentation=1,
-        n_features=46,
+        n_features=30,
         batch_size=64,
         num_workers=8,
     )
 
     lightning_model = ImageModule(
-        field_lengths_tabular=[2,2,3,3,5,3,5,2,2]+[1]*37,
-        order_num_classes=39,
-        family_num_classes=167,
-        genus_num_classes=498,
+        field_lengths_tabular=[1]*30,  #[2,2,3,3,5,3,5,2,2]+[1]*37
+        # order_num_classes=39,
+        # family_num_classes=167,
+        # genus_num_classes=498,
     )
 
     # print(lightning_model)
     
-    trainning_name = "runs/eliot/image/test_2_0_mask"
+    trainning_name = "runs/image/test_gpt_magic_image"
     logger1  = TensorBoardLogger(trainning_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(trainning_name, name="logs", version="csv_logs")
 
-    callbacks = [
-        ModelCheckpoint(
-            monitor="val/r2_reconstruction",
-            dirpath=f"{trainning_name}/checkpoints",
-            filename="best-{epoch:02d}",
-            save_top_k=1,
-            mode="min",
-            save_last=True,
-        )
-    ]
+    # callbacks = [
+    #     ModelCheckpoint(
+    #         monitor="val/r2_reconstruction",
+    #         dirpath=f"{trainning_name}/checkpoints",
+    #         filename="best-{epoch:02d}",
+    #         save_top_k=1,
+    #         mode="min",
+    #         save_last=True,
+    #     )
+    # ]
 
     trainer = Trainer(
         num_sanity_val_steps=-1,
@@ -83,7 +83,7 @@ if __name__ == "__main__":
         devices="auto",
         log_every_n_steps=1,
         # precision=32,
-        callbacks=callbacks, # pyright: ignore[reportArgumentType]
+        # callbacks=callbacks, # pyright: ignore[reportArgumentType]
         # gradient_clip_val=1.0,
         # gradient_clip_algorithm="norm",
     )
