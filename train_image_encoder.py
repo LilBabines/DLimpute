@@ -2,7 +2,7 @@ import lightning as L
 import torch
 
 from src.dataset.image_dataset import ImageTabularDatamodule #ImageTabularDatamodule
-from src.models.image_models import ImageRegClassifModule #ImageModule # 
+from src.models.image_models import ImageModule # 
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
@@ -46,16 +46,17 @@ if __name__ == "__main__":
         augment_train=augment_train,
         augment_val=augment_val,
         # copy_past_mask_augmentation=1,
-        # n_features=30,
+        n_features=30,
         batch_size=64,
         num_workers=8,
     )
 
-    lightning_model = ImageRegClassifModule(
+    lightning_model = ImageModule(
         # field_lengths_tabular=[1]*30,  #[2,2,3,3,5,3,5,2,2]+[1]*37
         # order_num_classes=39,
         # family_num_classes=167,
         # genus_num_classes=498,
+        backbone_name="vit_small_patch32_224",
         lambda_reg=2,
         lambda_classif=1,
         lr=1e-5,
@@ -63,7 +64,7 @@ if __name__ == "__main__":
 
     # print(lightning_model)
     
-    trainning_name = "runs/image/test_gpt_magic_image_data_ok_model_main"
+    trainning_name = "runs/image/datamodule_ok_touch_5"
     logger1  = TensorBoardLogger(trainning_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(trainning_name, name="logs", version="csv_logs")
 
