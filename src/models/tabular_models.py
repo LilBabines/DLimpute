@@ -228,9 +228,7 @@ class TabularMaskPredictorHead(nn.Module):
         if isinstance(m, nn.Linear) and m.bias is not None:
             m.bias.data.zero_()
         
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # remove clstoken
-        x = x[:,1:,:]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:    
 
         x_cat = x[:, :self.num_cat, :]
         x_con = x[:, self.num_cat:, :]
@@ -309,14 +307,17 @@ class TabularModule(L.LightningModule):
     ) -> Dict[str, torch.Tensor]:
         
         enc_out = self.encoder(x, mask=mask, mask_special=mask_special)
-        con_mask_pred, cat_mask_pred = self.maskPredictor(enc_out)
+
+        z_cls = enc_out[:, 0, :]  # (B, D)
+        z_token = enc_out[:, 1:, :].mean(dim=1)  # (B, D)
+        con_mask_pred, cat_mask_pred = self.maskPredictor(z_token)
 
         return {
             "con_mask_pred": con_mask_pred,
             "cat_mask_pred": cat_mask_pred,
-            "order_logits": self.orderPredictor(enc_out),
-            "family_logits": self.familyPredictor(enc_out),
-            "genus_logits": self.genusPredictor(enc_out), }
+            "order_logits": self.orderPredictor(z_cls),
+            "family_logits": self.familyPredictor(z_cls),
+            "genus_logits": self.genusPredictor(z_cls), }
 
 
     # ---------- util: R2 safe ----------

@@ -39,7 +39,29 @@ class CLIPLoss(torch.nn.Module):
     loss = loss_0 + loss_1
   
     return loss, logits, labels
-  
+
+class MLP(nn.Module):
+    def __init__(self, input_dim: int, output_dim: int, hidden_dims=(256,), dropout=0.1, act="gelu"):
+        super().__init__()
+        act_layer = nn.GELU if act == "gelu" else nn.ReLU
+
+        layers = []
+        prev = input_dim
+        for h in hidden_dims:
+            layers += [
+                nn.Linear(prev, h),
+                nn.LayerNorm(h),
+                act_layer(),
+                nn.Dropout(dropout),
+            ]
+            prev = h
+
+        layers.append(nn.Linear(prev, output_dim))
+        self.network = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.network(x)
+    
 
 class CLSPredictorHead(nn.Module):
     '''Tabular Classification using CLS token'''
@@ -72,7 +94,7 @@ class CLSPredictorHead(nn.Module):
 
 
 
-class Mlp(nn.Module):
+class Mlp_tip(nn.Module):
     def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0.):
         super().__init__()
         out_features = out_features or in_features
@@ -218,7 +240,7 @@ class Block(nn.Module):
         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
         self.norm2 = norm_layer(dim)
         mlp_hidden_dim = int(dim * mlp_ratio)
-        self.mlp = Mlp(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
+        self.mlp = Mlp_tip(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
 
     def forward(self, x, encoder_hidden_states=None, mask=None, visualize=False):
         if visualize==False:
