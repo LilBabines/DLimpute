@@ -55,7 +55,9 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         # self.targets_lengthlog10 = data_frame["body_length_log10"].values
         order_idx = data_frame["order_idx"].values
         family_idx = data_frame["family_idx"].values
+        data_frame.loc[data_frame["genus_idx"].isna() == False, "genus_idx"] = -1
         genus_idx = data_frame["genus_idx"].values
+
 
         self.order_idx = torch.tensor(order_idx, dtype=torch.long)
         self.family_idx = torch.tensor(family_idx, dtype=torch.long)

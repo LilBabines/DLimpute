@@ -309,7 +309,7 @@ class TabularModule(L.LightningModule):
         enc_out = self.encoder(x, mask=mask, mask_special=mask_special)
 
         z_cls = enc_out[:, 0, :]  # (B, D)
-        z_token = enc_out[:, 1:, :].mean(dim=1)  # (B, D)
+        z_token = enc_out[:, 1:, :]     #.mean(dim=1)  # (B, D)
         con_mask_pred, cat_mask_pred = self.maskPredictor(z_token)
 
         return {

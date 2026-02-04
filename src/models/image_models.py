@@ -14,7 +14,7 @@ from src.models.utils import MLP
 
 class ImageModule(L.LightningModule):
 
-    def __init__(self, lr: float = 1e-5, lambda_reg: float = 1.0, lambda_classif: float = 1.0,
+    def __init__(self, lr: float = 1e-5,
                  order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
                   field_lengths_tabular = [1]*30, **model_kwargs):
         super().__init__()
@@ -28,13 +28,11 @@ class ImageModule(L.LightningModule):
         # classif sur CLS
         self.classifier_order  = MLP(input_dim=D, output_dim=self.hparams.order_num_classes, hidden_dims=[])
         self.classifier_family = MLP(input_dim=D + self.hparams.order_num_classes, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=D + self.hparams.order_num_classes + self.hparams.family_num_classes, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+        # self.classifier_genus  = MLP(input_dim=D + self.hparams.order_num_classes + self.hparams.family_num_classes, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
         self.tabPredictorHead = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_dim=2*D)
 
         self.lr = lr
-        self.lambda_reg = lambda_reg
-        self.lambda_classif = lambda_classif
 
         self.reg_loss_fn = torch.nn.SmoothL1Loss()
         self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1)
@@ -63,13 +61,19 @@ class ImageModule(L.LightningModule):
             for card in cat_lengths
         ])
 
+
         return nn.ModuleDict({
             "mask_mse": torchmetrics.MeanSquaredError(),
             "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=order_c),
             "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=family_c),
-            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=genus_c),
+            # "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=genus_c),
             "cat_acc": cat_acc,
         })
+    
+    # def _get_cat_acc_mean(self, stage: str) -> torch.Tensor:
+    #     cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
+    #     vals = [m.compute() for m in cat_acc_modules]   # <-- récupérer les scalaires
+    #     return torch.stack(vals).mean()
 
     def _con_mask_loss(self, y_true, y_pred,mask, stage: str):
         
@@ -89,7 +93,7 @@ class ImageModule(L.LightningModule):
 
         cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
 
-        for j in range(self.num_cat):
+        for j in range(self.tabPredictorHead.num_cat):
             idx = mask[:, j]
             if idx.sum() == 0:
                 continue
@@ -100,7 +104,6 @@ class ImageModule(L.LightningModule):
 
             total_loss += loss_j
             total_count += idx.sum()
-
             cat_acc_modules[j].update(pred, target)
 
         if total_count == 0:
@@ -155,14 +158,15 @@ class ImageModule(L.LightningModule):
 
         y_order  = self.classifier_order(z_cls)
         y_family = self.classifier_family(torch.cat([z_cls, y_order.detach()], dim=1))
-        y_genus  = self.classifier_genus(torch.cat([z_cls, y_order.detach(), y_family.detach()], dim=1))
+        # y_genus  = self.classifier_genus(torch.cat([z_cls, y_order.detach(), y_family.detach()], dim=1))
 
         return {
             "con_mask_pred": y_con,
             "cat_mask_pred": y_cat,
             "order_logits": y_order,
             "family_logits": y_family,
-            "genus_logits": y_genus, }
+            # "genus_logits": y_genus, 
+            }
     
     # ---------- steps ----------
 
@@ -171,11 +175,13 @@ class ImageModule(L.LightningModule):
         image, features, valid_mask, order, family, genus = batch
         out = self(image)
 
-        mask_con = valid_mask[:, :self.tabPredictorHead.num_con]  # continuous only
-        features_con = features[:, :self.tabPredictorHead.num_con]
+        mask_cat = valid_mask[:, :self.tabPredictorHead.num_cat]  # categorical only
+        features_cat = features[:, :self.tabPredictorHead.num_cat]
 
-        mask_cat = valid_mask[:, self.tabPredictorHead.num_con:]  # categorical only
-        features_cat = features[:, self.tabPredictorHead.num_con:]
+        mask_con = valid_mask[:, self.tabPredictorHead.num_cat:]  # continuous only
+        features_con = features[:, self.tabPredictorHead.num_cat:]
+
+        
 
         loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage=stage) if mask_con.any() else features.new_zeros(())
         loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage=stage) if mask_cat.any() else features.new_zeros(())
@@ -183,8 +189,8 @@ class ImageModule(L.LightningModule):
 
         loss_clf_order  = self.cls_loss_fn(out["order_logits"],  order)
         loss_clf_family = self.cls_loss_fn(out["family_logits"], family)
-        loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus)
-        loss_clf = (loss_clf_order + loss_clf_family + loss_clf_genus) / 3.0
+        # loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus)
+        loss_clf = (loss_clf_order + loss_clf_family ) / 2.0 #+ loss_clf_genus
 
         loss = loss_clf + mask_loss
 
@@ -198,21 +204,21 @@ class ImageModule(L.LightningModule):
             f"{stage}/loss": loss,
             f"{stage}/loss_clf_order": loss_clf_order,
             f"{stage}/loss_clf_family": loss_clf_family,
-            f"{stage}/loss_clf_genus": loss_clf_genus,
+            # f"{stage}/loss_clf_genus": loss_clf_genus,
         }
 
         # metrics
         m = self.stage_metrics[stage[0:2]]
-
         m["order_acc"].update(out["order_logits"], order)
         m["family_acc"].update(out["family_logits"], family)
-        m["genus_acc"].update(out["genus_logits"], genus)
+        # m["genus_acc"].update(out["genus_logits"], genus)
 
         logs_metrics = {
             f"{stage}/mask_mse": m["mask_mse"],
+            # f"{stage}/cat_acc": self._get_cat_acc_mean(stage),
             f"{stage}/accuracy_order": m["order_acc"],
             f"{stage}/accuracy_family": m["family_acc"],
-            f"{stage}/accuracy_genus": m["genus_acc"],
+            # f"{stage}/accuracy_genus": m["genus_acc"],
         }
 
         return loss, logs_losses, logs_metrics, features.size(0)

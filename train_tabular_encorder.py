@@ -13,9 +13,9 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     
     datamodule = Tabular_Datamodule(
-        csv_file="datasets/eliot/eliot_features_preprocessed_v0.csv",
+        csv_file="datasets/larve/larve_features_preprocessed_v0.csv",
         batch_size=256,
-        copy_past_mask_augmentation=0.5,
+        copy_past_mask_augmentation=0.9,
         n_features=46,
     )
 
@@ -31,7 +31,7 @@ if __name__ == "__main__":
     lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621
                                     )
 
-    training_name = "runs/eliot/tabular/chat_gpt_magic"
+    training_name = "runs/larve/tabular/chat_gpt_magic_reprod"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
