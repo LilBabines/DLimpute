@@ -245,7 +245,8 @@ class TabularMaskPredictorHead(nn.Module):
 class TabularModule(L.LightningModule):
     def __init__(self, field_lengths_tabular: List[int], lr: float = 1e-5, tabular_embedding_dim: int = 512, 
                  embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4, 
-                 order_num_classes=37, family_num_classes=213, genus_num_classes=1899) -> None:
+                 order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
+                 train_genus = True) -> None:
         
         super().__init__()
         self.save_hyperparameters()
@@ -313,11 +314,13 @@ class TabularModule(L.LightningModule):
         con_mask_pred, cat_mask_pred = self.maskPredictor(z_token)
 
         return {
+            "tokens": enc_out,
             "con_mask_pred": con_mask_pred,
             "cat_mask_pred": cat_mask_pred,
             "order_logits": self.orderPredictor(z_cls),
             "family_logits": self.familyPredictor(z_cls),
-            "genus_logits": self.genusPredictor(z_cls), }
+            "genus_logits": self.genusPredictor(z_cls), 
+            }
 
 
     # ---------- util: R2 safe ----------
@@ -404,9 +407,9 @@ class TabularModule(L.LightningModule):
         # cls losses
         loss_order = self._cls_loss(out["order_logits"], y_order, m["order_acc"])
         loss_family = self._cls_loss(out["family_logits"], y_family, m["family_acc"])
-        loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"])
+        loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"]) 
 
-        total = loss_order + loss_family + loss_genus + mask_loss
+        total = loss_order + loss_family + loss_genus*self.hparams.train_genus + mask_loss 
 
         logs_losses = {
             f"{stage}/loss_total": total,
@@ -423,20 +426,20 @@ class TabularModule(L.LightningModule):
             f"{stage}/acc_genus": m["genus_acc"],
         }
 
-        return total, logs_losses, logs_metrics, x.size(0)
+        return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": x.size(0), "out": out}
 
     # ---------- Lightning hooks ----------
     def training_step(self, batch, batch_idx):
-        loss, logs_losses, logs_metrics, bs = self.step(batch, "train")
-        self.log_dict(logs_losses, on_step=False, on_epoch=True, logger=True, batch_size=bs)
-        self.log_dict(logs_metrics, on_step=False, on_epoch=True, prog_bar=True, logger=True, batch_size=bs)
-        return loss
+        out = self.step(batch, "train")
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, logger=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=True, logger=True, batch_size=out["batch_size"])
+        return out["loss"]
 
     def validation_step(self, batch, batch_idx):
-        loss, logs_losses, logs_metrics, bs = self.step(batch, "val")
-        self.log_dict(logs_losses, on_step=False, on_epoch=True, logger=True, sync_dist=True, batch_size=bs)
-        self.log_dict(logs_metrics, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True, batch_size=bs)
-        return loss
+        out = self.step(batch, "val")
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, logger=True, sync_dist=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True, batch_size=out["batch_size"])
+        return out["loss"]
 
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]
@@ -447,7 +450,7 @@ class TabularModule(L.LightningModule):
             targs = torch.cat(buf["targs"]).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
+        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"), batch_size=targs.size(0))
         buf["preds"].clear()
         buf["targs"].clear()
 
@@ -460,10 +463,10 @@ class TabularModule(L.LightningModule):
     def configure_optimizers(self): # type: ignore
 
         optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
-        scheduler = CosineAnnealingLR(
-            optimizer,
-            T_max=10,   # nombre d'epochs pour un cycle complet
-            eta_min=1e-6 )
+        # scheduler = CosineAnnealingLR(
+        #     optimizer,
+        #     T_max=10,   # nombre d'epochs pour un cycle complet
+        #     eta_min=1e-6 )
         # plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=3, min_lr=1e-7)
 
         return {

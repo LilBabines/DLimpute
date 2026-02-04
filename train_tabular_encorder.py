@@ -28,10 +28,11 @@ if __name__ == "__main__":
         'n_transformer_blocks': 4,
     }
 
-    lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621
+    lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621,
+                                        train_genus=False
                                     )
 
-    training_name = "runs/larve/tabular/chat_gpt_magic_reprod"
+    training_name = "runs/larve/tabular/chat_gpt_magic_reprod_no_genus"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

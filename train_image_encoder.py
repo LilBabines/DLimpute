@@ -19,6 +19,7 @@ from torchvision.transforms import (
 torch.autograd.set_detect_anomaly(True)
 torch.set_float32_matmul_precision('medium')
 
+
 if __name__ == "__main__":
     # test dataset
 
@@ -56,6 +57,7 @@ if __name__ == "__main__":
         order_num_classes=39,
         family_num_classes=167,
         genus_num_classes=498,
+        train_genus=False,
         backbone_name="vit_small_patch32_224",
         lr=1e-5,
     )
@@ -68,7 +70,7 @@ if __name__ == "__main__":
 
     callbacks = [
         ModelCheckpoint(
-            monitor="val/r2_reconstruction",
+            monitor="val/r2_reg",
             dirpath=f"{trainning_name}/checkpoints",
             filename="best-{epoch:02d}",
             save_top_k=1,
