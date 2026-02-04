@@ -22,14 +22,14 @@ class ImageModule(L.LightningModule):
         
         self.backbone = build_model_backbone(backbone_name=model_kwargs.get("backbone_name", "vit_small_patch16_224"))
 
-        D = self.backbone.num_features  # timm: dimension embedding
+        self.embedding_dim = self.backbone.num_features  # timm: dimension embedding
 
         # classif sur CLS
-        self.classifier_order  = MLP(input_dim=D, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.classifier_family = MLP(input_dim=D + self.hparams.order_num_classes, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=D + self.hparams.order_num_classes + self.hparams.family_num_classes, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+        self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=self.embedding_dim + self.hparams.order_num_classes, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus  = MLP(input_dim=self.embedding_dim + self.hparams.order_num_classes + self.hparams.family_num_classes, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
-        self.tabPredictorHead = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_dim=2*D)
+        self.tabPredictorHead = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_dim=2*self.embedding_dim)
 
         self.lr = lr
 

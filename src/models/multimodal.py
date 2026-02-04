@@ -11,24 +11,24 @@ from typing import Any, List, Tuple, Dict
 
 from src.models.tabular_models import Block, TabularTransformerEncoder, TabularMaskPredictorHead, TabularCLSPredictorHead
 from src.models.image_models import load_backbone_from_ckpt, build_model_backbone, ImageMaskPredictorHead
-from src.models.utils import CLIPLoss
+from src.models.utils import CLIPLoss, MLP
 
 
 class MultimodalTransformerEncoder(nn.Module):
     '''
     Tabular Transformer Encoder based on BERT
     '''
-    def __init__(self, args: Dict) -> None:
+    def __init__(self,img_dim, tab_dim, multi_dim, multi_transformer_num_layers) -> None:
         super(MultimodalTransformerEncoder, self).__init__()
-        self.image_proj = nn.Linear(args.img_embedding_dim, args.multimodal_embedding_dim)
-        self.image_norm = nn.LayerNorm(args.multimodal_embedding_dim)
-        self.tabular_proj = nn.Linear(args.tabular_embedding_dim, args.multimodal_embedding_dim) if args.tabular_embedding_dim != args.multimodal_embedding_dim else nn.Identity()
+        self.image_proj = nn.Linear(img_dim, multi_dim)
+        self.image_norm = nn.LayerNorm(multi_dim)
+        self.tabular_proj = nn.Linear(tab_dim, multi_dim) if tab_dim != multi_dim else nn.Identity()
         self.transformer_blocks = nn.ModuleList([
-                            Block(dim=args.multimodal_embedding_dim, is_cross_attention=True, 
-                                  encoder_dim=args.multimodal_embedding_dim) 
-                            for i in range(args.multimodal_transformer_num_layers)
+                            Block(dim=multi_dim, is_cross_attention=True, 
+                                  encoder_dim=multi_dim) 
+                            for i in range(multi_transformer_num_layers)
                             ])
-        self.norm =  nn.LayerNorm(args.multimodal_embedding_dim)
+        self.norm =  nn.LayerNorm(multi_dim)
 
         self.apply(self._init_weights)
     
@@ -63,143 +63,74 @@ class MultimodalTransformerEncoder(nn.Module):
             return x, attns
 
 
-class MultimodalBaseModule(L.LightningModule):
+class MultimodalModule(L.LightningModule):
     """
     Base Module for Multimodal Models
     """
 
-    def __init__(self, hparams) -> None:
+    def __init__(self, img_lit : L.LightningDataModule, tab_lit : L.LightningDataModule, hparams) -> None:
         super().__init__()
         
+        self.img_lit = img_lit
+        self.img_embed_dim = self.img_lit.backbone.num_features
+        self.projector_cls_imaging = SimCLRProjectionHead(self.img_embed_dim, self.img_embed_dim, self.hparams.projection_dim)
+
+        self.tab_lit = tab_lit
+        self.tab_embed_dim = self.tab_lit.encoder.tabular_embedding_dim
+        self.projector_tabular = SimCLRProjectionHead(self.tab_embed_dim, self.tab_embed_dim, self.hparams.projection_dim)
+
+        self.encoder_multimodal = MultimodalTransformerEncoder(self.img_embed_dim, self.tab_embed_dim, self.hparams.multimodal_embedding_dim, self.hparams.multimodal_transformer_num_layers)
+        self.predictor_tabular_multi = TabularMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.multimodal_embedding_dim)
+
+        self.classifier_order  = MLP(input_dim=self.hparams.multimodal_embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=self.hparams.multimodal_embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus  = MLP(input_dim=self.hparams.multimodal_embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+
+        # --- Metrics (par stage) ---
+        self.stage_metrics = nn.ModuleDict({
+            "tr": self._make_metrics(),
+            "va":   self._make_metrics(),
+        })
+
+        # buffers pour R2 reconstruction (par stage)
+        self._reg_buf = {
+            "tr": {"preds": [], "targs": []},
+            "va":   {"preds": [], "targs": []},
+        }
+
+
         self.save_hyperparameters(hparams)
 
-    def initialize_imaging_encoder_and_projector(self) -> None:
+    def _make_metrics(self):
+        # cat acc par colonne cat
+        cat_lengths = [self.hparams.field_lengths_tabular[i] for i in range(self.encoder.num_cat)]
+        cat_acc = nn.ModuleList([
+            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+            for card in cat_lengths
+        ])
 
-        # self.encoder_imaging = build_model_backbone(self.hparams.model)
-        self.encoder_imaging = timm.create_model(
-                                    "vit_small_patch32_224",
-                                    pretrained=True,
-                                    num_classes=0, 
-                                    global_pool=""      
-                                )
-        self.pooled_dim = self.encoder_imaging.embed_dim 
-
-        # self.projector_embedding_imaging = nn.Linear(self.pooled_dim, self.hparams.embedding_dim)
-        self.projector_cls_imaging = SimCLRProjectionHead(self.pooled_dim, self.hparams.embedding_dim, self.hparams.projection_dim)
-
-    def initialize_tabular_encoder_and_projector(self) -> None:
-
-        self.encoder_tabular = TabularTransformerEncoder(
-                                    field_lengths_tabular=self.hparams.field_lengths_tabular,
-                                    tabular_embedding_dim=self.hparams.tabular_embedding_dim,
-                                    embedding_dropout=self.hparams.embedding_dropout,
-                                    drop_rate=self.hparams.drop_rate,
-                                    n_transformer_blocks=self.hparams.n_transformer_blocks,)
-
-        self.projector_tabular = SimCLRProjectionHead(self.hparams.tabular_embedding_dim, self.hparams.tabular_embedding_dim, self.hparams.projection_dim)
-
-    def initialize_multimodal_encoder_and_predictor(self) -> None:
-
-        self.encoder_multimodal = MultimodalTransformerEncoder(self.hparams)
-        self.predictor_tabular_multi = TabularMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.multimodal_embedding_dim)
-        self.predictor_tabular_tab = TabularMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.tabular_embedding_dim)
-        self.predictor_tabular_img = ImageMaskPredictorHead(self.hparams.field_lengths_tabular, input_embedding_dim=self.hparams.img_embedding_dim)
-
-        self.orderPredictor = TabularCLSPredictorHead(num_classes=37, input_dim=self.hparams.tabular_embedding_dim)
-        self.familyPredictor = TabularCLSPredictorHead(num_classes=213, input_dim=self.hparams.tabular_embedding_dim)
-        self.genusPredictor = TabularCLSPredictorHead(num_classes=1899, input_dim=self.hparams.tabular_embedding_dim)
+        return nn.ModuleDict({
+            "mask_mse": torchmetrics.MeanSquaredError(),
+            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.order_num_classes),
+            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.family_num_classes),
+            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.genus_num_classes),
+            "cat_acc": cat_acc,
+        })
 
 
-    def initialize_metrics(self, n_orders: int, n_families: int, n_genus: int) -> None:
-        """
-        Initializes classifier and metrics. Takes care to set correct number of classes for embedding similarity metric depending on loss.
-        """
+    # def load_pretrained_backbone_weights(self,imaging_pt_checkpoint, tabular_pt_checkpoint) -> None:
 
-        self.n_orders = n_orders
-        self.n_families = n_families
-        self.n_genus = n_genus
-
-        # Accuracy calculated against all others in batch of same view except for self (i.e. -1) and all of the other view
-        self.top1_acc_order_train = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_orders)
-        self.top1_acc_order_val = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_orders)
-        self.top1_acc_family_train = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_families)
-        self.top1_acc_family_val = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_families)
-        self.top1_acc_genus_train = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_genus)
-        self.top1_acc_genus_val = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=n_genus)
-
-        self.top3_acc_order_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_orders)
-        self.top3_acc_family_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_families)
-        self.top3_acc_genus_val = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=n_genus)
-        self.m_order_val = [self.top1_acc_order_val, self.top3_acc_order_val]
-        self.m_family_val = [self.top1_acc_family_val, self.top3_acc_family_val]
-        self.m_genus_val = [self.top1_acc_genus_val, self.top3_acc_genus_val]
+    #     if imaging_pt_checkpoint is not None:
+    #         load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pt_checkpoint, prefix="model.backbone.", strict=False)
+    #     if tabular_pt_checkpoint is not None:
+    #         load_backbone_from_ckpt(backbone=self.encoder_tabular,ckpt_path=tabular_pt_checkpoint, prefix="encoder.", strict=False)
 
 
-        self.top1_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_orders)
-        self.top1_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_families)
-        self.top1_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=1, num_classes=self.n_genus)
-
-        self.top3_acc_order_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_orders)
-        self.top3_acc_family_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_families)
-        self.top3_acc_genus_preds = torchmetrics.Accuracy(task='multiclass', top_k=3, num_classes=self.n_genus)
-
-        self._val_reg_preds = []
-        self._val_reg_targets = []
-
-        self._train_reg_preds = []
-        self._train_reg_targets = []
-
-
-    def load_pretrained_backbone_weights(self,imaging_pt_checkpoint, tabular_pt_checkpoint) -> None:
-
-        if imaging_pt_checkpoint is not None:
-            load_backbone_from_ckpt(backbone=self.encoder_imaging,ckpt_path=imaging_pt_checkpoint, prefix="model.backbone.", strict=False)
-        if tabular_pt_checkpoint is not None:
-            load_backbone_from_ckpt(backbone=self.encoder_tabular,ckpt_path=tabular_pt_checkpoint, prefix="encoder.", strict=False)
-
-
-
-    def forward(self, x: torch.Tensor, tabular: torch.tensor) -> torch.Tensor:
-        """
-        Generates encoding of multimodal data. Pick Clstoken
-        """
-        _,image_features,_ = self.forward_imaging(x)
-        _, tabular_features,_ = self.forward_tabular(tabular)
-
-        multimodal_features = self.encoder_multimodal(x=tabular_features, image_features=image_features)
-        return multimodal_features[:,0,:]
-
-    def forward_imaging(self, x: torch.Tensor) -> torch.Tensor:
-
-        tokens = self.encoder_imaging.forward_features(x)  # [B, N+1, D]
-        z_cls = tokens[:, 0]          # CLS token
-        y = tokens[:, 1:]         # patch tokens
-        z_sim = self.projector_cls_imaging(z_cls)
-
-        mask_pred = self.predictor_tabular_img(tokens)
-
-        return z_sim, y, mask_pred
-
-
-    def forward_tabular(self, x: torch.Tensor, mask: torch.Tensor=None, mask_special: torch.Tensor=None) -> torch.Tensor:
-        """
-        Generates projection and encoding of tabular data.
-        """
-        # (B,N,D)
-        y = self.encoder_tabular(x, mask=mask, mask_special=mask_special)
-        # (B,N1,C) and (B,N2,1)
-        z = self.projector_tabular(y[:,0,:])
-        # projected feature, original feature
-
-        mask_pred = self.predictor_tabular_tab(y)
-        return z, y, mask_pred
-
-    def forward_multimodal(self, tabular_features: torch.Tensor, image_features: torch.Tensor) -> torch.Tensor:
+    def forward(self, tabular_features: torch.Tensor, image_features: torch.Tensor) -> torch.Tensor:
         """
         Generates prediction of tabular data.
         """
-        y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
-        assert not torch.isnan(y).any(), "NaN in multimodal encoder output"
+        y = self.encoder_multimodal(x=tabular_features[:,1:], image_features=image_features[:,1:])
 
         con_z, cat_z = self.predictor_tabular_multi(y)
 
@@ -216,13 +147,6 @@ class MultimodalBaseModule(L.LightningModule):
         }
         
         return output, y[:,0,:]
-
-    def forward_multimodal_feature(self, tabular_features: torch.Tensor, image_features: torch.Tensor) -> torch.Tensor:
-        """
-        Generates feature of tabular data.
-        """
-        y = self.encoder_multimodal(x=tabular_features, image_features=image_features)
-        return y[:,0,:]
     
     def _compute_cls_loss_and_update_metric(self, logits: torch.Tensor, targets: torch.Tensor, metrics: List[torchmetrics.Metric]) -> torch.Tensor:
         loss = self.criterion_cls(logits, targets)

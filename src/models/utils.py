@@ -40,6 +40,7 @@ class CLIPLoss(torch.nn.Module):
   
     return loss, logits, labels
 
+
 class MLP(nn.Module):
     def __init__(self, input_dim: int, output_dim: int, hidden_dims=(256,), dropout=0.1, act="gelu"):
         super().__init__()
@@ -59,22 +60,6 @@ class MLP(nn.Module):
         layers.append(nn.Linear(prev, output_dim))
         self.network = nn.Sequential(*layers)
 
-    def forward(self, x):
-        return self.network(x)
-    
-
-class CLSPredictorHead(nn.Module):
-    '''Tabular Classification using CLS token'''
-    def __init__(self, num_classes: int, input_dim : int = 512) -> None:
-        super(CLSPredictorHead, self).__init__()
-
-        self.input_dim = input_dim
-       
-        self.num_classes = num_classes
-        
-        # classifier or regressor
-        self.predictor = nn.Linear(self.input_dim, self.num_classes, bias=True)
-
         self.apply(self._init_weights)
 
     def _init_weights(self, m):
@@ -85,13 +70,10 @@ class CLSPredictorHead(nn.Module):
             m.weight.data.fill_(1.0)
         if isinstance(m, nn.Linear) and m.bias is not None:
             m.bias.data.zero_()
-        
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
 
-        # classifier
-        logits = self.predictor(x)
-        return logits
 
+    def forward(self, x):
+        return self.network(x)
 
 
 class Mlp_tip(nn.Module):
