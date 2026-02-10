@@ -16,25 +16,24 @@ class ImageModule(L.LightningModule):
 
     def __init__(self, lr: float = 1e-5,
                  order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
-                  field_lengths_tabular = [1]*30, train_genus=True, **model_kwargs):
+                  field_lengths_tabular = [1]*30, train_genus=True, backbone_name="vit_small_patch32_224" ):
         super().__init__()
         self.save_hyperparameters()
         
-        self.backbone = build_model_backbone(backbone_name=model_kwargs.get("backbone_name", "vit_small_patch16_224"))
-
+        self.backbone = build_model_backbone(backbone_name=backbone_name)
         self.embedding_dim = self.backbone.num_features  # timm: dimension embedding
 
         # classif sur CLS
         self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.classifier_family = MLP(input_dim=self.embedding_dim + self.hparams.order_num_classes, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=self.embedding_dim + self.hparams.order_num_classes + self.hparams.family_num_classes, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
         self.tabPredictorHead = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_dim=2*self.embedding_dim)
 
         self.lr = lr
 
         self.reg_loss_fn = torch.nn.SmoothL1Loss()
-        self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1)
+        self.cls_loss_fn = torch.nn.CrossEntropyLoss() #ignore_index=-1
 
         # --- Metrics (par stage) ---
         self.stage_metrics = nn.ModuleDict({
@@ -152,8 +151,8 @@ class ImageModule(L.LightningModule):
         y_con, y_cat = self.tabPredictorHead(torch.cat([z_cls, z_reg], dim=1))
 
         y_order  = self.classifier_order(z_cls)
-        y_family = self.classifier_family(torch.cat([z_cls, y_order.detach()], dim=1))
-        y_genus  = self.classifier_genus(torch.cat([z_cls, y_order.detach(), y_family.detach()], dim=1))
+        y_family = self.classifier_family(z_cls)
+        y_genus  = self.classifier_genus(z_cls)
 
         return {
             "tokens": tokens,
@@ -177,7 +176,7 @@ class ImageModule(L.LightningModule):
         mask_con = valid_mask[:, self.tabPredictorHead.num_cat:]  # continuous only
         features_con = features[:, self.tabPredictorHead.num_cat:]
 
-        
+
 
         loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage=stage) if mask_con.any() else features.new_zeros(())
         loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage=stage) if mask_cat.any() else features.new_zeros(())
@@ -185,8 +184,10 @@ class ImageModule(L.LightningModule):
 
         loss_clf_order  = self.cls_loss_fn(out["order_logits"],  order)
         loss_clf_family = self.cls_loss_fn(out["family_logits"], family)
+
+
         loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus)
-        loss_clf = (loss_clf_order + loss_clf_family + loss_clf_genus*self.hparams.train_genus ) / (2.0 + self.hparams.train_genus)
+        loss_clf = loss_clf_order + loss_clf_family + loss_clf_genus
 
         loss = loss_clf + mask_loss
 

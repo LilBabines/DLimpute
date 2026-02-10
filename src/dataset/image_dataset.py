@@ -42,7 +42,7 @@ class ImageTabularDataset(torch.utils.data.Dataset):
             self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
 
             for idx in tqdm(range(len(self.data_frame))):
-                img_name = self.data_frame.iloc[idx]["PATH_FILE"].replace('.png', '.pt')
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
                 img_path = os.path.join(self.dir_image_path, img_name)
                 image = torch.load(img_path)
                 self.cached_images[idx, ...] = image
@@ -55,7 +55,6 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         # self.targets_lengthlog10 = data_frame["body_length_log10"].values
         order_idx = data_frame["order_idx"].values
         family_idx = data_frame["family_idx"].values
-        data_frame.loc[data_frame["genus_idx"].isna() == False, "genus_idx"] = -1
         genus_idx = data_frame["genus_idx"].values
 
 

@@ -2,7 +2,10 @@ import lightning as L
 import torch
 
 from src.dataset.multimodal_dataset import ImageTabularDatamodule
-from src.models.multimodal import TIPCustomModule
+from src.models.multimodal import MultimodalModule
+
+from src.models.image_models import ImageModule # 
+from src.models.tabular_models import TabularModule
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
@@ -45,49 +48,74 @@ if __name__ == "__main__":
         dir_image_path=dir_image_path,
         augment_train=augment_train,
         augment_val=augment_val,
+        n_features=30,
         batch_size=124,
         copy_past_mask_augmentation=1,
         num_workers=8,
     )
+    
 
-    # unit test
-    args= {
-        'image_model_name': 'vit_small_patch32_224',
-        'img_embedding_dim': 384,
-        'embedding_dim': 512,
-        'projection_dim': 128,
-        'tabular_embedding_dim': 512,
-        'multimodal_embedding_dim': 512,
-        'multimodal_transformer_num_layers': 2,
-        'temperature': 0.07,
-        'lambda_0': 0.5,
-        'field_lengths_tabular': [1]*30,
-        'embedding_dropout': 0.1,
-        'drop_rate': 0.1,
-        'n_transformer_blocks': 4,
-        'lr': 1e-4,
-        'n_epochs':500,
-        'weight_decay': 1e-5,
-        'lambda_classif': 1,
-        'lambda_recon': 3.0,
-        'lambda_clip': 0.5,
-    }
+    # img_lit = ImageModule(
+    #     field_lengths_tabular= [1]*30,
+    #     order_num_classes=37,
+    #     family_num_classes=213,
+    #     genus_num_classes=1899,
+    #     train_genus=True,
+    # )
 
-    lightning_model = TIPCustomModule(args)
+    img_lit = ImageModule.load_from_checkpoint(
+        "runs/image/best_try_1/checkpoints/best-epoch=00.ckpt",
+        field_lengths_tabular= [1]*30,
+        order_num_classes=37,
+        family_num_classes=213,
+        genus_num_classes=1899,
+        train_genus=True,
+    )
+   
 
-    lightning_model.load_pretrained_backbone_weights(
-        imaging_pt_checkpoint="runs/image/imageX_tabY_1/checkpoints/best-epoch=210.ckpt",
-        tabular_pt_checkpoint="runs/tabular/pt_tabular/checkpoints/best-epoch=186.ckpt")
+    # tab_lit = TabularModule( 
+    #     field_lengths_tabular= [1]*30,
+    #     order_num_classes=37,
+    #     family_num_classes=213,
+    #     genus_num_classes=1899,
+    #     train_genus=True,
+    # )
+    tab_lit = TabularModule.load_from_checkpoint(
+        "runs/tabular/best_try_1/checkpoints/best-epoch=971.ckpt",
+        field_lengths_tabular= [1]*30,
+        order_num_classes=37,
+        family_num_classes=213,
+        genus_num_classes=1899,
+        train_genus=True,
+    )
 
+    
 
-    training_name = "runs/multimodal/try_teszt_reprod"
+    lightning_model = MultimodalModule(
+        img_lit=img_lit,
+        tab_lit=tab_lit,
+        field_lengths_tabular= [1]*30,
+        order_num_classes=37,
+        family_num_classes=213,
+        genus_num_classes=1899,
+        train_genus=True,
+        lr=1e-4,
+        lambda_clip=0.5,
+        lambda_classif=1.0,
+        lambda_mask=3,
+        lambda_img=0,
+        lambda_tab=0,
+    )
+
+    
+    training_name = "runs/multimodal/now_way_from_pt_best_try_1_reprod_lambda"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
 
     callbacks = [
         ModelCheckpoint(
-            monitor="val/total_loss",
+            monitor="val/r2_reconstruction",
             dirpath=f"{training_name}/checkpoints",
             filename="best-{epoch}",
             save_top_k=1,
@@ -95,7 +123,7 @@ if __name__ == "__main__":
             save_last=True)]
 
     trainer = Trainer(
-        max_epochs=args['n_epochs'],
+        max_epochs=500,
         logger=[logger1, logger2],
         accelerator="auto",
         devices="auto",

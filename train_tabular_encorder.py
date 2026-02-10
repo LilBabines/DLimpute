@@ -13,14 +13,19 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     
     datamodule = Tabular_Datamodule(
-        csv_file="datasets/larve/larve_features_preprocessed_v0.csv",
+        csv_file="datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv",
         batch_size=256,
-        copy_past_mask_augmentation=0.9,
-        n_features=46,
+        copy_past_mask_augmentation=1,
+        n_features=30,
     )
 
     args = {
-        'field_lengths_tabular': [2,2,3,3,5,3,5,2,2]+[1]*37,
+        'field_lengths_tabular': [1]*30,#[2,2,3,3,5,3,5,2,2]+[1]*37,
+
+        'order_num_classes': 37, #39,
+        'family_num_classes': 213, #167,
+        'genus_num_classes': 1899, #498,
+        'train_genus': True,
         'lr': 5.0e-05,
         'tabular_embedding_dim': 512,
         'embedding_dropout': 0.1,
@@ -28,11 +33,9 @@ if __name__ == "__main__":
         'n_transformer_blocks': 4,
     }
 
-    lightning_model = TabularModule( **args, order_num_classes=49, family_num_classes=278, genus_num_classes=1621,
-                                        train_genus=False
-                                    )
+    lightning_model = TabularModule( **args, )
 
-    training_name = "runs/larve/tabular/chat_gpt_magic_reprod_no_genus"
+    training_name = "runs/tabular/best_try_1"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

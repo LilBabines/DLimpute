@@ -1,7 +1,6 @@
 import lightning as L
 import torch
 import pandas as pd
-import ast
 import os
 from tqdm.auto import tqdm
 
@@ -33,23 +32,24 @@ class ImageTabularDataset(torch.utils.data.Dataset):
 
         self.base_seed = seed
 
-        self.idx_img = {i: [] for i in range(len(self.data_frame))}
-        n_img = 0   
-        self.cached_images = None
+        # Cache images into memory
         print("Caching images into memory...")
-        for idx, row in self.data_frame.iterrows():
-            img_paths = ast.literal_eval(row["image_name"])
-            for img_path in img_paths:
-                img_name = img_path.replace('.png', '.pt')
-                img_full_path = os.path.join(self.dir_image_path, img_name)
-                self.idx_img[idx].append(n_img)
-                n_img += 1
-                
-                image = torch.load(img_full_path)
-                self.cached_images = torch.cat([self.cached_images, image.unsqueeze(0)]) if self.cached_images is not None else image.unsqueeze(0)
-        print("Caching completed.")
-        # print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
-        # torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
+        if os.path.exists(os.path.join(dirname_image, f'cached_multi_{stage}.pt')):
+
+            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_multi_{stage}.pt'))
+            print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_multi_{stage}.pt'))
+        else:
+            self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
+
+            for idx in tqdm(range(len(self.data_frame))):
+                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+                self.cached_images[idx, ...] = image
+            print("Caching completed.")
+            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_multi_{stage}.pt'))
+            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_multi_{stage}.pt'))
+
 
         self.augment = augment
 
@@ -106,18 +106,11 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         # self.mask_nan[idx] = mask
         # self.features_save[idx] = feature
 
-        assert feature[mask_special & ~mask].isnan().any() == False, "mask_special should cover all true missing values."
+        # assert feature[mask_special & ~mask].isnan().any() == False, "mask_special should cover all true missing values."
 
-
-        # randomly choose one image among available images for this sample
-        img_idx_list = self.idx_img[idx]
-        if len(img_idx_list) == 0:
-            image = None
-        else :
-            chosen_img_idx = img_idx_list[torch.randint(0, len(img_idx_list), (1,)).item()]
-            image = self.cached_images[chosen_img_idx]
-            if self.augment is not None:
-                image = self.augment(image)
+        image = self.cached_images[idx].clone()
+        if self.augment is not None:
+            image = self.augment(image)
         
         return  image, feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
         

@@ -13,7 +13,7 @@ import torch.nn as nn
 import lightning as L
 import torchmetrics
 
-from src.models.utils import CLSPredictorHead, Block
+from src.models.utils import MLP, Block
 
 
 class TabularTransformerEncoder(nn.Module):
@@ -262,9 +262,9 @@ class TabularModule(L.LightningModule):
 
         self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
-        self.orderPredictor = CLSPredictorHead(num_classes=order_num_classes, input_dim=tabular_embedding_dim)
-        self.familyPredictor = CLSPredictorHead(num_classes=family_num_classes, input_dim=tabular_embedding_dim)
-        self.genusPredictor = CLSPredictorHead(num_classes=genus_num_classes, input_dim=tabular_embedding_dim)
+        self.orderPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.familyPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.genusPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
         # --- Losses ---
         self.reg_loss_fn = nn.MSELoss()
@@ -284,19 +284,24 @@ class TabularModule(L.LightningModule):
 
     def _make_metrics(self, field_lengths_tabular, order_c, family_c, genus_c):
         # cat acc par colonne cat
-        cat_lengths = [field_lengths_tabular[i] for i in range(self.encoder.num_cat)]
-        cat_acc = nn.ModuleList([
-            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
-            for card in cat_lengths
-        ])
+        
 
-        return nn.ModuleDict({
+        metrics = nn.ModuleDict({
             "mask_mse": torchmetrics.MeanSquaredError(),
             "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=order_c),
             "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=family_c),
             "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=genus_c),
-            "cat_acc": cat_acc,
-        })
+            })
+        
+        if self.num_cat > 0:
+            cat_lengths = [field_lengths_tabular[i] for i in range(self.encoder.num_cat)]
+            cat_acc = nn.ModuleList([
+                torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+                for card in cat_lengths
+            ])
+            metrics["cat_acc"] = cat_acc
+
+        return metrics
 
 
 
@@ -362,7 +367,7 @@ class TabularModule(L.LightningModule):
     def _cat_mask_loss(self, x_cat, cat_pred_list, recon_mask_cat, stage: str):
         total_loss = 0.0
         total_count = 0
-
+        
         cat_acc_list = self.stage_metrics[stage[0:2]]["cat_acc"]
 
         for j in range(self.num_cat):
@@ -401,7 +406,12 @@ class TabularModule(L.LightningModule):
 
         # mask losses
         con_loss = self._con_mask_loss(x[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
-        cat_loss = self._cat_mask_loss(x[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage)
+
+        if self.num_cat > 0:
+            cat_loss = self._cat_mask_loss(x[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage)
+        else:
+            cat_loss = torch.tensor(0.0, device=x.device)
+            
         mask_loss = con_loss + cat_loss
 
         # cls losses
@@ -426,7 +436,7 @@ class TabularModule(L.LightningModule):
             f"{stage}/acc_genus": m["genus_acc"],
         }
 
-        return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": x.size(0), "out": out}
+        return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": x.size(0),"recon_mask_cat": recon_mask_cat, "recon_mask_con": recon_mask_con, "out": out}
 
     # ---------- Lightning hooks ----------
     def training_step(self, batch, batch_idx):
