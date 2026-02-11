@@ -394,13 +394,20 @@ class TabularModule(L.LightningModule):
         return loss
 
     # ---------- ONE step ----------
-    def step(self, batch: Tuple[torch.Tensor, ...], stage: str):
+    def step(self, batch: Tuple[torch.Tensor, ...], stage: str,just_forward=False) :
         x, mask_special, mask, y_order, y_family, y_genus = batch
         out = self(x, mask=mask, mask_special=mask_special)
 
+        
+        
         recon_mask = mask_special & ~mask
         recon_mask_cat = recon_mask[:, :self.num_cat]
         recon_mask_con = recon_mask[:, self.num_cat:]
+
+        if just_forward:
+            return {"out": out,
+                    "recon_mask_cat": recon_mask_cat,
+                    "recon_mask_con": recon_mask_con}
 
         m = self.stage_metrics[stage[0:2]]
 

@@ -165,10 +165,13 @@ class ImageModule(L.LightningModule):
     
     # ---------- steps ----------
 
-    def step(self, batch, stage: str):
+    def step(self, batch, stage: str, just_forward=False):
 
         image, features, valid_mask, order, family, genus = batch
         out = self(image)
+
+        if just_forward:
+            return {"out": out}
 
         mask_cat = valid_mask[:, :self.tabPredictorHead.num_cat]  # categorical only
         features_cat = features[:, :self.tabPredictorHead.num_cat]

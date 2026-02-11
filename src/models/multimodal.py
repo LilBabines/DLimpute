@@ -12,6 +12,8 @@ from typing import Any, List, Tuple, Dict
 from src.models.tabular_models import Block,  TabularMaskPredictorHead
 from src.models.utils import CLIPLoss, MLP
 
+from contextlib import nullcontext
+
 
 class MultimodalTransformerEncoder(nn.Module):
     '''
@@ -73,14 +75,14 @@ class MultimodalModule(L.LightningModule):
                  lr: float = 1e-5, weight_decay: float = 1e-5,
                  multimodal_embedding_dim = 512, multimodal_transformer_num_layers=2,
                  projection_dim =128, temperature=0.07, lambda_0=0.5,
-                 lambda_img=1.0, lambda_tab=1.0, lambda_mask=1.0, lambda_classif=1.0,
-                 lambda_clip=1.0,
+                 lambda_encoders=0, lambda_mask=1.0, lambda_classif=1.0,
+                 lambda_clip=1.0, freeze_encoders=True,
                  ) -> None:
         super().__init__()
 
         self.save_hyperparameters(ignore=["img_lit", "tab_lit"])
 
-        
+
         self.img_lit = img_lit
         self.img_embed_dim = self.img_lit.backbone.num_features
         self.projector_cls_imaging = SimCLRProjectionHead(self.img_embed_dim, self.img_embed_dim, self.hparams.projection_dim)
@@ -89,6 +91,7 @@ class MultimodalModule(L.LightningModule):
         self.tab_embed_dim = self.tab_lit.encoder.tabular_embedding_dim
         self.num_cat = self.tab_lit.encoder.num_cat
         self.num_con = self.tab_lit.encoder.num_con
+        self.just_forward = self.hparams.freeze_encoders or (self.hparams.lambda_encoders == 0)
 
         self.projector_tabular = SimCLRProjectionHead(self.tab_embed_dim, self.tab_embed_dim, self.hparams.projection_dim)
 
@@ -232,14 +235,16 @@ class MultimodalModule(L.LightningModule):
         valid_mask = ~torch.isnan(x_tabular)
         img_batch = (x_image, x_tabular, valid_mask, y_order, y_family, y_genus)
         tab_batch = (x_tabular, mask_special_tabular, mask_tabular, y_order, y_family, y_genus)
-
-        # forward pass (tabular and imaging)
-        out_tab = self.tab_lit.step(tab_batch, stage)
-        out_img = self.img_lit.step(img_batch, stage)
-
-        loss_total_img = out_img["loss"]
-        loss_total_tab = out_tab["loss"]
         
+
+        ctx = torch.no_grad() if self.hparams.freeze_encoders else nullcontext()
+        
+        with ctx:
+            out_img = self.img_lit.step(img_batch, stage, just_forward=self.just_forward)
+            out_tab = self.tab_lit.step(tab_batch, stage, just_forward=self.just_forward)
+        
+        loss_total_img = out_img.get("loss", torch.tensor(0.0, device=x_image.device))
+        loss_total_tab = out_tab.get("loss", torch.tensor(0.0, device=x_image.device))
 
         # forward multimodal
         out_multi = self.forward(out_tab['out']['tokens'], out_img['out']['tokens'][:,1:,:])  # remove CLS token from image tokens
@@ -265,8 +270,7 @@ class MultimodalModule(L.LightningModule):
         total = self.hparams.lambda_classif* (loss_order + loss_family + loss_genus*self.hparams.train_genus)  # taxio classif
         total += self.hparams.lambda_mask * mask_loss # mask reconstruction
         total += self.hparams.lambda_clip * contrastive_loss # alignement contrastive des CLS tokens
-        total += self.hparams.lambda_img * loss_total_img # pretraining imaging
-        total += self.hparams.lambda_tab * loss_total_tab # pretraining tabular
+        total += self.hparams.lambda_encoders * (loss_total_img + loss_total_tab) # encorders
 
         log_losses_multi = {
             f"{stage}/loss_order": loss_order,
@@ -280,9 +284,9 @@ class MultimodalModule(L.LightningModule):
         }
         log_loss = {
             **log_losses_multi,
-            # **{f"tab/{k}": v for k, v in out_tab["logs_losses"].items()},
-            # **{f"img/{k}": v for k, v in out_img["logs_losses"].items()},
-        }
+            **({f"tab/{k}": v for k, v in out_tab["logs_losses"].items()} if self.hparams.lambda_encoders > 0 else {}),
+            **({f"img/{k}": v for k, v in out_img["logs_losses"].items()} if self.hparams.lambda_encoders > 0 else {})
+            }
 
         log_metrics_multi = {
             f"{stage}/mask_mse": m["mask_mse"],
@@ -293,8 +297,8 @@ class MultimodalModule(L.LightningModule):
 
         log_metrics = {
             **log_metrics_multi,
-            # **{f"tab/{k}": v for k, v in out_tab["logs_metrics"].items()},
-            # **{f"img/{k}": v for k, v in out_img["logs_metrics"].items()},
+            **({f"tab/{k}": v for k, v in out_tab["logs_metrics"].items()} if self.hparams.lambda_encoders > 0 else {}),
+            **({f"img/{k}": v for k, v in out_img["logs_metrics"].items()} if self.hparams.lambda_encoders > 0 else {})
         }
 
         return {"loss": total, "logs_losses": log_loss, "logs_metrics": log_metrics, "batch_size": x_image.size(0)}
@@ -336,7 +340,7 @@ class MultimodalModule(L.LightningModule):
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
         # cosine = CosineAnnealingLR(optimizer, T_max=10, eta_min=1e-6)
-        plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=3, min_lr=1e-7)
+        plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.75, patience=5, min_lr=1e-6)
         return {
             "optimizer": optimizer,
             "lr_scheduler": 

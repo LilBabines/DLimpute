@@ -103,12 +103,12 @@ if __name__ == "__main__":
         lambda_clip=0.5,
         lambda_classif=1.0,
         lambda_mask=3,
-        lambda_img=0,
-        lambda_tab=0,
+        freeze_encoders=True,
+        lambda_encoders=0,
     )
 
     
-    training_name = "runs/multimodal/now_way_from_pt_best_try_1_reprod_lambda"
+    training_name = "runs/multimodal/now_way_from_pt_best_try_1_reprod_lambda_freeze_encoders"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
