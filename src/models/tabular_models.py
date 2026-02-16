@@ -420,13 +420,12 @@ class TabularModule(L.LightningModule):
             cat_loss = torch.tensor(0.0, device=x.device)
             
         mask_loss = con_loss + cat_loss
-
         # cls losses
         loss_order = self._cls_loss(out["order_logits"], y_order, m["order_acc"])
         loss_family = self._cls_loss(out["family_logits"], y_family, m["family_acc"])
         loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"]) 
 
-        total = loss_order + loss_family + loss_genus*self.hparams.train_genus + mask_loss 
+        total = loss_order + loss_family + loss_genus*self.hparams.train_genus + mask_loss
 
         logs_losses = {
             f"{stage}/loss_total": total,

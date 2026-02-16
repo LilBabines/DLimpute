@@ -23,8 +23,8 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     # test dataset
 
-    csv_path = "datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv"
-    dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
+    csv_path = "datasets/larve/image_trait.csv"
+    dir_image_path = "datasets/larve"
 
     augment_train = Compose([
         RandomResizedCrop((224, 224), scale=(0.5, 1.0)),
@@ -46,16 +46,16 @@ if __name__ == "__main__":
         dir_image_path=dir_image_path,
         augment_train=augment_train,
         augment_val=augment_val,
-        n_features=30, #len([2,2,3,3,5,3,5,2,2]+[1]*37)
+        n_features=len([2,2,3,3,5,3,5,2,2]+[1]*37),
         batch_size=64,
         num_workers=8,
     )
 
     lightning_model = ImageModule(
-        field_lengths_tabular= [1]*30,    #[2,2,3,3,5,3,5,2,2]+[1]*37,
-        order_num_classes=37,  #39,
-        family_num_classes=213,    #167,
-        genus_num_classes=1899,    #498,
+        field_lengths_tabular= [2,2,3,3,5,3,5,2,2]+[1]*37,
+        order_num_classes=39,
+        family_num_classes=167, #213,    #167,
+        genus_num_classes=498,    #  1899,
         train_genus=True,
         backbone_name="vit_small_patch32_224",
         lr=1e-5,
@@ -63,7 +63,7 @@ if __name__ == "__main__":
 
     # print(lightning_model)
     
-    trainning_name = "runs/image/best_try_1"
+    trainning_name = "runs/larve/image/new_way_perfect__"
     logger1  = TensorBoardLogger(trainning_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(trainning_name, name="logs", version="csv_logs")
 
