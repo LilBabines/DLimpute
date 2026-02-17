@@ -4,6 +4,9 @@ from timm.layers.drop import DropPath
 import torch
 from torch import nn
 
+from collections import OrderedDict
+
+
 class CLIPLoss(torch.nn.Module):
   """
   Loss function for multimodal contrastive learning based off of the CLIP paper.
@@ -244,3 +247,20 @@ class Block(nn.Module):
             x = x + self.drop_path(self.mlp(self.norm2(x)))
             return x, {'self_attn':self_attn, 'cross_attn': cross_attn if self.is_cross_attention else None} # pyright: ignore[reportPossiblyUnboundVariable]
         
+
+def load_state_dict_exclude(model,ckpt_path, exclude_keys=[]):
+    ckpt = torch.load(ckpt_path, map_location="cpu")
+    state = ckpt["state_dict"]
+
+    filtered = OrderedDict()
+    dropped = []
+    for k, v in state.items():
+        if k.startswith(exclude_keys):
+            dropped.append(k)
+            continue
+        filtered[k] = v
+
+    missing, unexpected = model.load_state_dict(filtered, strict=False)
+    print("Missing keys:", missing)
+    print("Unexpected keys:", unexpected)
+    

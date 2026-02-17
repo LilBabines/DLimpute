@@ -6,6 +6,7 @@ from src.models.multimodal import MultimodalModule
 
 from src.models.image_models import ImageModule # 
 from src.models.tabular_models import TabularModule
+from src.models.utils import load_state_dict_exclude
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
@@ -25,8 +26,8 @@ torch.set_float32_matmul_precision('medium')
 
 if __name__ == "__main__":
     
-    csv_path = "datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv"
-    dir_image_path = "datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2"
+    csv_path = "datasets/larve/features_preprocessed_with_image_v0.csv"
+    dir_image_path = "datasets/larve"
 
     augment_train = Compose([
         RandomResizedCrop((224, 224), scale=(0.6, 1.0)),
@@ -48,7 +49,7 @@ if __name__ == "__main__":
         dir_image_path=dir_image_path,
         augment_train=augment_train,
         augment_val=augment_val,
-        n_features=30,
+        n_features=46,
         batch_size=124,
         copy_past_mask_augmentation=1,
         num_workers=8,
@@ -62,42 +63,39 @@ if __name__ == "__main__":
     #     genus_num_classes=1899,
     #     train_genus=True,
     # )
+    flt = [2,2,3,3,5,3,5,2,2]+[1]*37
+    n_order = 49
+    n_family = 278
+    n_genus = 1621
 
-    img_lit = ImageModule.load_from_checkpoint(
-        "runs/image/best_try_1/checkpoints/best-epoch=00.ckpt",
-        field_lengths_tabular= [1]*30,
-        order_num_classes=37,
-        family_num_classes=213,
-        genus_num_classes=1899,
+    img_lit = ImageModule(
+        field_lengths_tabular= flt,
+        order_num_classes=n_order,
+        family_num_classes=n_family,
+        genus_num_classes=n_genus,
         train_genus=True,
     )
-   
+    load_state_dict_exclude(img_lit,ckpt_path="runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt",
+                            exclude_keys=( "classifier_order.", "classifier_family.","classifier_genus."))
 
-    # tab_lit = TabularModule( 
-    #     field_lengths_tabular= [1]*30,
-    #     order_num_classes=37,
-    #     family_num_classes=213,
-    #     genus_num_classes=1899,
-    #     train_genus=True,
-    # )
+
     tab_lit = TabularModule.load_from_checkpoint(
-        "runs/tabular/best_try_1/checkpoints/best-epoch=971.ckpt",
-        field_lengths_tabular= [1]*30,
-        order_num_classes=37,
-        family_num_classes=213,
-        genus_num_classes=1899,
+        "runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt",
+        field_lengths_tabular= flt,
+        order_num_classes=n_order,
+        family_num_classes=n_family,
+        genus_num_classes=n_genus,
         train_genus=True,
+        strict = False
     )
-
-    
 
     lightning_model = MultimodalModule(
         img_lit=img_lit,
         tab_lit=tab_lit,
-        field_lengths_tabular= [1]*30,
-        order_num_classes=37,
-        family_num_classes=213,
-        genus_num_classes=1899,
+        field_lengths_tabular= flt,
+        order_num_classes=n_order,
+        family_num_classes=n_family,
+        genus_num_classes=n_genus,
         train_genus=True,
         lr=1e-4,
         lambda_clip=0.5,
@@ -108,7 +106,7 @@ if __name__ == "__main__":
     )
 
     
-    training_name = "runs/multimodal/now_way_from_pt_best_try_1_reprod_lambda_freeze_encoders"
+    training_name = "runs/multimodal/larve/now_way_from_pt_best"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

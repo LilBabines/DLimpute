@@ -204,13 +204,12 @@ class ImageModule(L.LightningModule):
         # losses
 
         logs_losses = {
-            f"{stage}/loss/reg": mask_loss,
-            f"{stage}/loss/cat"
-            f"{stage}/loss/clf": loss_clf,
-            f"{stage}/loss/all": loss,
-            f"{stage}/loss/clf_order": loss_clf_order,
-            f"{stage}/loss/clf_family": loss_clf_family,
-            f"{stage}/loss/clf_genus": loss_clf_genus,
+            f"{stage}/loss_mask": mask_loss,
+            f"{stage}/loss_clf": loss_clf,
+            f"{stage}/loss": loss,
+            f"{stage}/loss_clf_order": loss_clf_order,
+            f"{stage}/loss_clf_family": loss_clf_family,
+            f"{stage}/loss_clf_genus": loss_clf_genus,
         }
 
         # metrics
@@ -220,11 +219,11 @@ class ImageModule(L.LightningModule):
         m["genus_acc"].update(out["genus_logits"], genus)
 
         logs_metrics = {
-            f"{stage}/metric/mask_mse": m["mask_mse"],
+            f"{stage}/mask_mse": m["mask_mse"],
             # f"{stage}/cat_acc": self._get_cat_acc_mean(stage),
-            f"{stage}/metric/accuracy_order": m["order_acc"],
-            f"{stage}/metric/accuracy_family": m["family_acc"],
-            f"{stage}/metric/accuracy_genus": m["genus_acc"],
+            f"{stage}/accuracy_order": m["order_acc"],
+            f"{stage}/accuracy_family": m["family_acc"],
+            f"{stage}/accuracy_genus": m["genus_acc"],
         }
 
         return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": features.size(0), "out": out}
