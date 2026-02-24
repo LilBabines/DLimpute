@@ -26,7 +26,7 @@ torch.set_float32_matmul_precision('medium')
 
 if __name__ == "__main__":
     
-    csv_path = "datasets/larve/features_preprocessed_with_image_v0.csv"
+    csv_path = "datasets/larve/preprocessed_always_image_v0_perfect.csv"
     dir_image_path = "datasets/larve"
 
     augment_train = Compose([
@@ -64,9 +64,9 @@ if __name__ == "__main__":
     #     train_genus=True,
     # )
     flt = [2,2,3,3,5,3,5,2,2]+[1]*37
-    n_order = 49
-    n_family = 278
-    n_genus = 1621
+    n_order = 33
+    n_family = 113
+    n_genus = 384
 
     img_lit = ImageModule(
         field_lengths_tabular= flt,
@@ -79,15 +79,15 @@ if __name__ == "__main__":
                             exclude_keys=( "classifier_order.", "classifier_family.","classifier_genus."))
 
 
-    tab_lit = TabularModule.load_from_checkpoint(
-        "runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt",
+    tab_lit = TabularModule(
         field_lengths_tabular= flt,
         order_num_classes=n_order,
         family_num_classes=n_family,
         genus_num_classes=n_genus,
         train_genus=True,
-        strict = False
     )
+    load_state_dict_exclude(tab_lit, ckpt_path="runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt",
+                            exclude_keys=("orderPredictor","familyPredictor","genusPredictor"))
 
     lightning_model = MultimodalModule(
         img_lit=img_lit,
@@ -101,12 +101,12 @@ if __name__ == "__main__":
         lambda_clip=0.5,
         lambda_classif=1.0,
         lambda_mask=3,
-        freeze_encoders=True,
-        lambda_encoders=0,
+        freeze_encoders=False,
+        lambda_encoders=1,
     )
 
     
-    training_name = "runs/multimodal/larve/now_way_from_pt_best"
+    training_name = "runs/larve/multimodal/only_pair"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")

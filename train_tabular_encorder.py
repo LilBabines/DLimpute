@@ -13,7 +13,7 @@ torch.set_float32_matmul_precision('medium')
 if __name__ == "__main__":
     
     datamodule = Tabular_Datamodule(
-        csv_file="datasets/larve/larve_features_preprocessed_v0.csv",
+        csv_file="datasets/larve/preprocessed_always_image_v0_perfect.csv",
         batch_size=256,
         copy_past_mask_augmentation=1,
         n_features=46,
@@ -35,7 +35,7 @@ if __name__ == "__main__":
 
     lightning_model = TabularModule( **args, )
 
-    training_name = "runs/larve/tabular/new_way_1"
+    training_name = "runs/larve/tabular/always_image_v0_perfect"
 
     logger1  = TensorBoardLogger(training_name, name="logs", version="tb_logs")
     logger2 = CSVLogger(training_name, name="logs", version="csv_logs")
