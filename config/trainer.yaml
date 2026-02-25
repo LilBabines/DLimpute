@@ -1,0 +1,31 @@
+trainer:
+  max_epochs: 500
+  accelerator: auto
+  devices: auto
+  log_every_n_steps: 0
+
+callbacks:
+  - _target_: lightning.pytorch.callbacks.ModelCheckpoint
+    monitor: val/r2_reconstruction
+    dirpath: ${hydra:run.dir}/checkpoints
+    filename: best-{epoch}
+    save_top_k: 1
+    mode: min
+    save_last: true
+
+    # Callback optionnel
+  # - early_stopping:
+  #   _target_: lightning.pytorch.callbacks.EarlyStopping
+  #   monitor: val/r2_reconstruction
+  #   patience: 20
+  #   mode: min
+  #   verbose: true
+
+logger :
+  tensorboard:
+    name: logs
+    version: tb_logs
+
+  csv:
+    name: logs
+    version: csv_logs

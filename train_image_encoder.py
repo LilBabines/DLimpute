@@ -1,92 +1,24 @@
-import lightning as L
 import torch
+from src.utils.builder import build_imagemodule, build_trainer, build_image_datamodule
+from omegaconf import DictConfig
+import hydra
+from hydra.core.hydra_config import HydraConfig
 
-from src.dataset.image_dataset import ImageTabularDatamodule #ImageTabularDatamodule
-from src.models.image_models import ImageModule # 
 
-from lightning.pytorch import Trainer
-from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
-from lightning.pytorch.callbacks import ModelCheckpoint
-from torchvision.transforms import (
-    Compose,
-    RandomVerticalFlip,
-    RandomGrayscale,
-    ColorJitter,
-    RandomResizedCrop,
-    Normalize,
-    Resize
-)
-torch.autograd.set_detect_anomaly(True)
-torch.set_float32_matmul_precision('medium')
+@hydra.main(version_base="1.3", config_path="config", config_name="config_image")
+def main(cfg: DictConfig):
+    print("OUTPUT DIR : ", HydraConfig.get().runtime.output_dir)
+    torch.set_float32_matmul_precision('medium')
+
+    trainer = build_trainer(cfg)
+    lightning_img = build_imagemodule(cfg)
+
+    #same for multi img is trained on tabular reconstruction
+    datamodule = build_image_datamodule(cfg)
+
+    trainer.fit(lightning_img, datamodule=datamodule )
 
 
 if __name__ == "__main__":
-    # test dataset
+    main()
 
-    csv_path = "datasets/larve/image_trait.csv"
-    dir_image_path = "datasets/larve"
-
-    augment_train = Compose([
-        RandomResizedCrop((224, 224), scale=(0.5, 1.0)),
-        RandomVerticalFlip(p=0.5),
-        ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.2),
-        RandomGrayscale(p=0.2),
-        Normalize(mean=(0.485, 0.456, 0.406),
-                std=(0.229, 0.224, 0.225)),
-    ])
-
-    augment_val = Compose([
-        Resize((224, 224)),
-        Normalize(mean=(0.485, 0.456, 0.406),   
-                std=(0.229, 0.224, 0.225)), 
-    ])
-
-    datamodule = ImageTabularDatamodule(
-        csv_file=csv_path,
-        dir_image_path=dir_image_path,
-        augment_train=augment_train,
-        augment_val=augment_val,
-        n_features=len([2,2,3,3,5,3,5,2,2]+[1]*37),
-        batch_size=64,
-        num_workers=8,
-    )
-
-    lightning_model = ImageModule(
-        field_lengths_tabular= [2,2,3,3,5,3,5,2,2]+[1]*37,
-        order_num_classes=39,
-        family_num_classes=167, #213,    #167,
-        genus_num_classes=498,    #  1899,
-        train_genus=True,
-        backbone_name="vit_small_patch32_224",
-        lr=1e-5,
-    )
-
-    # print(lightning_model)
-    
-    trainning_name = "runs/larve/image/new_way_perfect__"
-    logger1  = TensorBoardLogger(trainning_name, name="logs", version="tb_logs")
-    logger2 = CSVLogger(trainning_name, name="logs", version="csv_logs")
-
-    callbacks = [
-        ModelCheckpoint(
-            monitor="val/r2_reg",
-            dirpath=f"{trainning_name}/checkpoints",
-            filename="best-{epoch}",
-            save_top_k=1,
-            mode="min",
-            save_last=True,
-        )
-    ]
-
-    trainer = Trainer(
-        num_sanity_val_steps=-1,
-        max_epochs=1000,
-        logger=[logger1, logger2],
-        accelerator="auto",
-        devices="auto",
-        callbacks=callbacks, # pyright: ignore[reportArgumentType]
-    )
-
-    #save hyperparameters config
-
-    trainer.fit(lightning_model, datamodule=datamodule )

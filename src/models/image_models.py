@@ -136,17 +136,14 @@ class ImageModule(L.LightningModule):
             targs = torch.cat(buf["targs"]).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log(f"{stage}/r2_reg", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
+        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
         buf["preds"].clear()
         buf["targs"].clear()
     
     def forward(self, x) -> Dict[str, torch.Tensor]:
-
-        assert not x.isnan().any(), "qergserthdtyj"
         
         tokens = self.backbone.forward_features(x)      # B, N+1, D (cas ViT timm)
 
-        assert not tokens.isnan().any(), "azefaergzerth"
 
         z_cls = tokens[:, 0, :]                         # B, D
         z_reg = tokens[:, 1:, :].mean(dim=1)            # B, D  (mean patch tokens)
@@ -157,7 +154,7 @@ class ImageModule(L.LightningModule):
         y_order  = self.classifier_order(z_cls)
         y_family = self.classifier_family(z_cls)
         y_genus  = self.classifier_genus(z_cls)
-        assert not y_genus.isnan().any(), "agahahajhza"
+        
 
         return {
             "tokens": tokens,
@@ -171,8 +168,12 @@ class ImageModule(L.LightningModule):
     # ---------- steps ----------
 
     def step(self, batch, stage: str, just_forward=False):
+        if len(batch)==6:
 
-        image, features, valid_mask, order, family, genus = batch
+            image, features, valid_mask, order, family, genus = batch
+        else : 
+            image, features, _, _, order, family, genus = batch
+            valid_mask = ~torch.isnan(features)
 
         out = self(image)
 

@@ -158,9 +158,9 @@ class MultiImage_Tabular_Dataset(torch.utils.data.Dataset):
     
 
 class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, n_features=46, augment=None, stage='train', copy_past_mask_augmentation: float = 1, seed = 6):
+    def __init__(self, csv_file, dir_image_path, n_features=46, augment=None, stage='train', copy_past_mask_augmentation: float = 1, seed = 6):
 
-        data_frame = pd.read_csv(data_frame_path)
+        data_frame = pd.read_csv(csv_file)
 
         if stage in ['train', 'val']:
             data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
@@ -252,7 +252,7 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         else:
             # still want missing values to be represented by mask token
             mask_special = mask.clone()                   # only true missing
-       
+
         # self.mask_choose[idx] = mask_special
         # self.mask_nan[idx] = mask
         # self.features_save[idx] = feature
@@ -262,15 +262,15 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         image = self.cached_images[idx].clone()
         if self.augment is not None:
             image = self.augment(image)
-        
+
         return  image, feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
-        
+
 
 
 class ImageTabularDatamodule(L.LightningDataModule):
     def __init__(
         self,
-        csv_file: str,
+        data_frame_path: str,
         dir_image_path: str,
         augment_train = None,
         augment_val = None,
@@ -278,10 +278,11 @@ class ImageTabularDatamodule(L.LightningDataModule):
         num_workers: int = 8,
         copy_past_mask_augmentation: float = 1,
         n_features: int = 46,
+        multi_img_per_line = False
     ):
         super().__init__()
         # self.save_hyperparameters()
-        self.csv_file = csv_file
+        self.data_frame_path = data_frame_path
         self.dir_image_path = dir_image_path
         self.augment_train = augment_train
         self.augment_val = augment_val
@@ -289,12 +290,18 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
         self.n_features = n_features
+        self.mumulti_img_per_line = multi_img_per_line
 
     def setup(self, stage: str | None = None):
+        
+        if self.mumulti_img_per_line:
 
-        self.train_dataset = MultiImage_Tabular_Dataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train, n_features=self.n_features)
-        self.val_dataset = MultiImage_Tabular_Dataset(self.csv_file, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val, n_features=self.n_features)
-
+            self.train_dataset = MultiImage_Tabular_Dataset(self.data_frame_path, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train, n_features=self.n_features)
+            self.val_dataset = MultiImage_Tabular_Dataset(self.data_frame_path, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val, n_features=self.n_features)
+        else : 
+            self.train_dataset = ImageTabularDataset(self.data_frame_path, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='train', augment=self.augment_train, n_features=self.n_features)
+            self.val_dataset = ImageTabularDataset(self.data_frame_path, self.dir_image_path, copy_past_mask_augmentation=self.copy_past_mask_augmentation, stage='val', augment=self.augment_val, n_features=self.n_features)
+        
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
             self.train_dataset,

@@ -1,0 +1,19 @@
+hydra:
+  run:
+    dir: ${run.training_name}
+    
+run:
+  training_name: runs/larve/multimodal/larve_${now:%H-%M-%S}
+
+defaults:
+  - data: larve
+  - model/image
+  - model/tabular
+  - model/multimodal
+  - trainer
+  - _self_
+  - experiment: null
+
+
+
+

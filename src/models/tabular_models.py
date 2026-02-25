@@ -44,10 +44,6 @@ class TabularTransformerEncoder(nn.Module):
         self.n_transformer_blocks = n_transformer_blocks
         self.checkpoint = None  #args.checkpoint
 
-
-        print('TabularTransformerEncoder uses Mask Attention')
-        # print('TabularTransformerEncoder No Mask Attention')
-
         #categorical embedding
         cat_offsets = torch.tensor([0] + self.cat_lengths_tabular[:-1]).cumsum(0)
         self.register_buffer('cat_offsets', cat_offsets, persistent=False)
@@ -72,7 +68,6 @@ class TabularTransformerEncoder(nn.Module):
                             Block(dim=self.tabular_embedding_dim, drop=self.drop_rate, is_cross_attention=False) 
                             for i in range(self.n_transformer_blocks)
                             ])
-
         
         if self.checkpoint is None:
             trunc_normal_(self.cls_token, std=.02)
@@ -262,9 +257,9 @@ class TabularModule(L.LightningModule):
 
         self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
-        self.orderPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.familyPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.genusPredictor = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+        self.classifier_order = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus = MLP(input_dim=tabular_embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
         # --- Losses ---
         self.reg_loss_fn = nn.MSELoss()
@@ -303,8 +298,6 @@ class TabularModule(L.LightningModule):
 
         return metrics
 
-
-
     def forward(
         self,
         x: torch.Tensor,
@@ -322,9 +315,9 @@ class TabularModule(L.LightningModule):
             "tokens": enc_out,
             "con_mask_pred": con_mask_pred,
             "cat_mask_pred": cat_mask_pred,
-            "order_logits": self.orderPredictor(z_cls),
-            "family_logits": self.familyPredictor(z_cls),
-            "genus_logits": self.genusPredictor(z_cls), 
+            "order_logits": self.classifier_order(z_cls),
+            "family_logits": self.classifier_family(z_cls),
+            "genus_logits": self.classifier_genus(z_cls), 
             }
 
 

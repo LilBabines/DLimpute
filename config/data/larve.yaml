@@ -1,0 +1,16 @@
+
+dataset:
+  data_frame_path: datasets/larve/preprocessed_always_image_v0_perfect.csv
+  dir_image_path: datasets/larve
+  n_features: 46
+  batch_size: 124
+  num_workers: 8
+  multi_img_per_line: True
+  
+# data specific
+taxonomy:
+  field_lengths_tabular: [2,2,3,3,5,3,5,2,2]  # 9 + 37 = 46
+  n_order: 33
+  n_family: 113
+  n_genus: 384
+  train_genus: true

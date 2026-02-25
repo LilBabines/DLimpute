@@ -1,0 +1,15 @@
+dataset:
+  data_frame_path: datasets/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv
+  dir_image_path: datasets/dataset_multimodal_v1/preprocess_fishmorph_1_2
+  n_features: 30
+  batch_size: 124
+  num_workers: 8
+  multi_img_per_line: False
+  
+# data specific
+taxonomy:
+  field_lengths_tabular: []  # 9 + 37 = 46
+  n_order: 37
+  n_family: 213
+  n_genus: 1899
+  train_genus: true

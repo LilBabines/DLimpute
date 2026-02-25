@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults :
+  - override /data: larve
+
+
+model:
+  tabular:
+    ckpt_path: runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
+  image : 
+    ckpt_path: runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
+  multimodal: 
+    lr: 0.00001
+    weight_decay: 1.0e-05
+    lambda_classif: 1
+    lambda_recon: 1
+    lambda_clip: 0.5
+    lambda_encoders:  1
+    freeze_encoders: False
+
+
