@@ -32,6 +32,9 @@ class TabularDataset(torch.utils.data.Dataset):
         # assert len(excluded_columns + Y_column) + len(X_columns) == len(data_frame.columns), "DataFrame contains unexpected columns."
 
         features = data_frame.iloc[:, :n_features].values
+
+        # for col in range(features.shape[1]):
+        #     print(f"Feature {col} - n_unique: {len(np.unique(features[:, col]))} - NaNs: {np.isnan(features[:, col]).mean():.2f}")
         self.features = torch.tensor(features, dtype=torch.float32)
         self.cpm_augment = copy_past_mask_augmentation
 
@@ -43,7 +46,19 @@ class TabularDataset(torch.utils.data.Dataset):
         # self.targets_lengthlog10 = data_frame["body_length_log10"].values
         order_idx = data_frame["order_idx"].values
         family_idx = data_frame["family_idx"].values
+
+        data_frame.loc[data_frame["genus_idx"].isna(), "genus_idx"] = -1
+        data_frame["genus_idx"] = data_frame["genus_idx"].astype(int)
+
         genus_idx = data_frame["genus_idx"].values
+
+
+
+
+
+        # print(f"order_idx - n_unique: {len(np.unique(order_idx))}")
+        # print(f"family_idx - n_unique: {len(np.unique(family_idx))}")
+        # print(f"genus_idx - n_unique: {len(np.unique(genus_idx))}")
 
         self.order_idx = torch.tensor(order_idx, dtype=torch.long)
         self.family_idx = torch.tensor(family_idx, dtype=torch.long)
@@ -96,21 +111,21 @@ class TabularDataset(torch.utils.data.Dataset):
 class Tabular_Datamodule(L.LightningDataModule):
     def __init__(
         self,
-        csv_file: str,
+        data_frame_path: str,
         batch_size: int = 32,
         num_workers: int = 4,
         copy_past_mask_augmentation: float = 0.0,
         n_features: int = 46,
     ):
         super().__init__()
-        self.csv_file = csv_file
+        self.data_frame_path = data_frame_path
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.copy_past_mask_augmentation = copy_past_mask_augmentation
         self.n_features = n_features
 
     def setup(self, stage: str | None = None):
-        train_df, val_df = load_tabular_data(self.csv_file)
+        train_df, val_df = load_tabular_data(self.data_frame_path)
         self.train_dataset = TabularDataset(train_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation, n_features=self.n_features)
         self.val_dataset = TabularDataset(val_df, copy_past_mask_augmentation=self.copy_past_mask_augmentation, n_features=self.n_features)
 

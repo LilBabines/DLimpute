@@ -1,0 +1,33 @@
+# @package _global_
+
+data : 
+  dataset:
+    data_frame_path: datasets/phenofish/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv
+    dir_image_path: datasets/phenofish/dataset_multimodal_v1/preprocess_fishmorph_1_2
+    n_features: 30
+    batch_size: 124
+    num_workers: 8
+    multi_img_per_line: False
+    
+  # data specific
+  taxonomy:
+    field_lengths_tabular: []  # 9 + 37 = 46
+    n_order: 37
+    n_family: 213
+    n_genus: 1899
+    train_genus: true
+model:
+  tabular:
+    ckpt_path: runs/phenofish/tabular/best_try_1/checkpoints/best-epoch=971.ckpt
+  image : 
+    ckpt_path: runs/phenofish/image/best_try_1/checkpoints/best-epoch=00.ckpt
+  multimodal: 
+    lr: 0.0001
+    weight_decay: 1.0e-05
+    lambda_classif: 1
+    lambda_recon: 3.0
+    lambda_clip: 0.5
+    lambda_encoders:  1
+    freeze_encoders: False
+
+

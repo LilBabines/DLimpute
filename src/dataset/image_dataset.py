@@ -49,6 +49,7 @@ class ImageTabularDataset(torch.utils.data.Dataset):
             print("Caching completed.")
             print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
             torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
+        
 
         self.augment = augment
 

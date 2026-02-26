@@ -33,7 +33,7 @@ class ImageModule(L.LightningModule):
         self.lr = lr
 
         self.reg_loss_fn = torch.nn.SmoothL1Loss()
-        self.cls_loss_fn = torch.nn.CrossEntropyLoss() #ignore_index=-1
+        self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1) #
 
         # --- Metrics (par stage) ---
         self.stage_metrics = nn.ModuleDict({
@@ -136,13 +136,14 @@ class ImageModule(L.LightningModule):
             targs = torch.cat(buf["targs"]).flatten()
             r2 = self._safe_r2(preds, targs)
 
-        self.log(f"{stage}/r2_reg", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
+        self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
         buf["preds"].clear()
         buf["targs"].clear()
     
     def forward(self, x) -> Dict[str, torch.Tensor]:
         
         tokens = self.backbone.forward_features(x)      # B, N+1, D (cas ViT timm)
+
 
         z_cls = tokens[:, 0, :]                         # B, D
         z_reg = tokens[:, 1:, :].mean(dim=1)            # B, D  (mean patch tokens)
@@ -153,6 +154,7 @@ class ImageModule(L.LightningModule):
         y_order  = self.classifier_order(z_cls)
         y_family = self.classifier_family(z_cls)
         y_genus  = self.classifier_genus(z_cls)
+        
 
         return {
             "tokens": tokens,
@@ -166,8 +168,13 @@ class ImageModule(L.LightningModule):
     # ---------- steps ----------
 
     def step(self, batch, stage: str, just_forward=False):
+        if len(batch)==6:
 
-        image, features, valid_mask, order, family, genus = batch
+            image, features, valid_mask, order, family, genus = batch
+        else : 
+            image, features, _, _, order, family, genus = batch
+            valid_mask = ~torch.isnan(features)
+
         out = self(image)
 
         if just_forward:
@@ -187,9 +194,8 @@ class ImageModule(L.LightningModule):
 
         loss_clf_order  = self.cls_loss_fn(out["order_logits"],  order)
         loss_clf_family = self.cls_loss_fn(out["family_logits"], family)
+        loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus) if not (genus==-1).all() else loss_clf_family.new_zeros(())
 
-
-        loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus)
         loss_clf = loss_clf_order + loss_clf_family + loss_clf_genus
 
         loss = loss_clf + mask_loss
@@ -199,7 +205,7 @@ class ImageModule(L.LightningModule):
         # losses
 
         logs_losses = {
-            f"{stage}/loss_reg": mask_loss,
+            f"{stage}/loss_mask": mask_loss,
             f"{stage}/loss_clf": loss_clf,
             f"{stage}/loss": loss,
             f"{stage}/loss_clf_order": loss_clf_order,
