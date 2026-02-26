@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - /model/image
+  - /model/tabular
+  - /model/multimodal
+
+
+

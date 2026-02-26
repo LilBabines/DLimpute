@@ -59,7 +59,13 @@ def build_image_datamodule(cfg: DictConfig):
     )
 
 def build_tabular_datamodule(cfg: DictConfig):
-    return Tabular_Datamodule()
+    return Tabular_Datamodule(
+        data_frame_path= cfg.data.dataset.data_frame_path,
+        batch_size= cfg.data.dataset.batch_size,
+        num_workers= cfg.data.dataset.num_workers,
+        n_features= cfg.data.dataset.n_features,
+        copy_past_mask_augmentation= cfg.model.tabular.transforms.cpm_augmentation_proba,
+    )
 
 
 def get_taxo_nclasses(cfg: DictConfig):
