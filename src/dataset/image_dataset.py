@@ -4,26 +4,15 @@ import pandas as pd
 import ast
 import os
 from tqdm.auto import tqdm
-
+# from src.dataset.tabular_dataset import load_tabular_data
 from torchvision.transforms import Compose, Resize, ToTensor
 
-# X_columns = ["diet_troph","age_mat_min","length_mat_min","body_length_common","total_weight",
-#              "min_caudalpeduncle_width","max_fish_width","lower_jaw_length","mouth_width",
-#              "min_caudalpeduncle_depth","max_body_depth","head_depth","standard_length",
-#              "food_troph","growth_rate","rel_max_length","pectoral_fin_size","caudal_ped_ratio",
-#              "body_length_unspecified","pectoral_fin_vert_pos","length_weight_coef_a",
-#              "length_weight_coef_b","trophic","body_length_total_max","body_length_standard_max",
-#              "oral_gape_pos","vertical_eye_pos","rel_eye_size","head_body_ratio","body_elongation"]
 
-class ImageTabularDataset(torch.utils.data.Dataset):
-    def __init__(self, data_frame_path, dir_image_path, n_features, stage, augment=None):
+class ImageDataset(torch.utils.data.Dataset):
+    def __init__(self, data_frame, dir_image_path, n_features, stage, augment=None):
 
-        data_frame = pd.read_csv(data_frame_path)
-        data_frame = data_frame[data_frame['split'] == stage].reset_index(drop=True)
-    
-
-        self.data_frame = data_frame
         
+        self.data_frame = data_frame
         features = self.data_frame.iloc[:, :n_features].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.valid_mask = ~torch.isnan(self.features)
@@ -53,7 +42,6 @@ class ImageTabularDataset(torch.utils.data.Dataset):
 
         self.augment = augment
 
-        # self.targets_lengthlog10 = data_frame["body_length_log10"].values
         order_idx = data_frame["order_idx"].values
         family_idx = data_frame["family_idx"].values
         genus_idx = data_frame["genus_idx"].values
@@ -85,10 +73,10 @@ class ImageTabularDataset(torch.utils.data.Dataset):
         
 
 
-class ImageTabularDatamodule(L.LightningDataModule):
+class ImageDatamodule(L.LightningDataModule):
     def __init__(
         self,
-        csv_file: str,
+        data_frame_path: str,
         dir_image_path: str,
         augment_train = None,
         augment_val = None,
@@ -98,7 +86,7 @@ class ImageTabularDatamodule(L.LightningDataModule):
     ):
         super().__init__()
         # self.save_hyperparameters()
-        self.csv_file = csv_file
+        self.data_frame_path = data_frame_path
         self.dir_image_path = dir_image_path
         self.augment_train = augment_train
         self.augment_val = augment_val
@@ -107,9 +95,9 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.n_features = n_features
 
     def setup(self, stage: str | None = None):
-
-        self.train_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, stage='train', augment=self.augment_train, n_features=self.n_features)
-        self.val_dataset = ImageTabularDataset(self.csv_file, self.dir_image_path, stage='val', augment=self.augment_val, n_features=self.n_features)
+        dataframe_train, dataframe_val = load_tabular_data(self.data_frame_path)
+        self.train_dataset = ImageDataset(dataframe_train, self.dir_image_path, stage='train', augment=self.augment_train, n_features=self.n_features)
+        self.val_dataset = ImageDataset(dataframe_val, self.dir_image_path, stage='val', augment=self.augment_val, n_features=self.n_features)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
@@ -149,27 +137,27 @@ def save_preprocess_image(img_dir_path, img_dir_out):
     
     os.makedirs(img_dir_out, exist_ok=True)
 
-    for sub_folder in tqdm(os.listdir(img_dir_path)):
-        os.makedirs(os.path.join(img_dir_out, sub_folder), exist_ok=True)
-        image_names = os.listdir(os.path.join(img_dir_path, sub_folder))
+    # for sub_folder in tqdm(os.listdir(img_dir_path)):
+    #     os.makedirs(os.path.join(img_dir_out, sub_folder), exist_ok=True)
+    image_names = os.listdir(os.path.join(img_dir_path))
 
 
-        for img_name in tqdm(image_names):
-            img_name_pt = img_name.replace('.png', '.pt')
+    for img_name in tqdm(image_names):
+        img_name_pt = img_name.replace('.jpg', '.pt')
 
-            if not os.path.exists(os.path.join(img_dir_out, sub_folder, img_name_pt)):
-                    
-                image = PIL.Image.open(os.path.join(img_dir_path, sub_folder, img_name)).convert("RGB")
-                if augment is not None:
-                    image = augment(image)
-
+        if not os.path.exists(os.path.join(img_dir_out,  img_name_pt)):
                 
+            image = PIL.Image.open(os.path.join(img_dir_path,  img_name)).convert("RGB")
+            if augment is not None:
+                image = augment(image)
 
-                torch.save(image, os.path.join(img_dir_out, sub_folder, img_name_pt))
+            
+
+            torch.save(image, os.path.join(img_dir_out,  img_name_pt))
 
 if __name__ == "__main__":
     
-    img_dir_path = "/home/auguste/Desktop/Phenofish/raw/eliot/image_png/images"
-    img_dir_out = "/home/auguste/Desktop/Phenofish/datasets/eliot/image_resized_256"
+    img_dir_path = "raw/mouquet_bear/jpg"
+    img_dir_out = "datasets/mouquet_bear/jpg"
 
     save_preprocess_image(img_dir_path, img_dir_out)

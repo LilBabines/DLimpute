@@ -6,7 +6,4 @@ tabular:
     drop_rate: 0.1
     n_transformer_blocks: 4
 
-  ckpt_path: runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
-
-  transforms :
-    cpm_augmentation_proba: 1
+  ckpt_path: # runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt

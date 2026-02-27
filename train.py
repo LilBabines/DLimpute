@@ -30,7 +30,7 @@ def main(cfg: DictConfig):
     else :
         raise Exception(f"Modality not implements : {modality}, mulimodal & image & tabular available")
 
-
+    
     trainer.fit(ltg_module, datamodule=datamodule )
 
 

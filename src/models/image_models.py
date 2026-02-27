@@ -10,23 +10,16 @@ from typing import Dict, Optional, Tuple, List
 from src.models.utils import MLP
 
 
-
-
-class ImageModule(L.LightningModule):
+class NoTaxaImageModule(L.LightningModule):
 
     def __init__(self, lr: float = 1e-5,
-                 order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
-                  field_lengths_tabular = [1]*30, train_genus=True, backbone_name="vit_small_patch32_224" ):
+                 field_lengths_tabular = [1]*30, 
+                 backbone_name="vit_small_patch32_224" ):
         super().__init__()
         self.save_hyperparameters()
         
         self.backbone = build_model_backbone(backbone_name=backbone_name)
         self.embedding_dim = self.backbone.num_features  # timm: dimension embedding
-
-        # classif sur CLS
-        self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.classifier_family = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
 
         self.tabPredictorHead = ImageMaskPredictorHead(field_lengths_tabular=field_lengths_tabular, input_dim=2*self.embedding_dim)
 
@@ -37,8 +30,8 @@ class ImageModule(L.LightningModule):
 
         # --- Metrics (par stage) ---
         self.stage_metrics = nn.ModuleDict({
-            "tr": self._make_metrics(field_lengths_tabular, order_num_classes, family_num_classes, genus_num_classes),
-            "va":   self._make_metrics(field_lengths_tabular, order_num_classes, family_num_classes, genus_num_classes),
+            "tr": self._make_metrics(field_lengths_tabular),
+            "va":   self._make_metrics(field_lengths_tabular),
         })
 
         # buffers pour R2 reconstruction (par stage)
@@ -47,7 +40,7 @@ class ImageModule(L.LightningModule):
             "va":   {"preds": [], "targs": []},
         }
 
-    def _make_metrics(self, field_lengths_tabular, order_c, family_c, genus_c):
+    def _make_metrics(self, field_lengths_tabular):
         # cat acc par colonne cat
         cat_lengths = [field_lengths_tabular[i] for i in range(self.tabPredictorHead.num_cat)]
         cat_acc = nn.ModuleList([
@@ -58,16 +51,9 @@ class ImageModule(L.LightningModule):
 
         return nn.ModuleDict({
             "mask_mse": torchmetrics.MeanSquaredError(),
-            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=order_c),
-            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=family_c),
-            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=genus_c),
             "cat_acc": cat_acc,
         })
-    
-    # def _get_cat_acc_mean(self, stage: str) -> torch.Tensor:
-    #     cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
-    #     vals = [m.compute() for m in cat_acc_modules]   # <-- récupérer les scalaires
-    #     return torch.stack(vals).mean()
+
 
     def _con_mask_loss(self, y_true, y_pred,mask, stage: str):
         
@@ -139,6 +125,144 @@ class ImageModule(L.LightningModule):
         self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True, sync_dist=(stage=="val"))
         buf["preds"].clear()
         buf["targs"].clear()
+    
+    def forward(self, x) -> Dict[str, torch.Tensor]:
+        
+        tokens = self.backbone.forward_features(x)      # B, N+1, D (cas ViT timm)
+
+
+        z_cls = tokens[:, 0, :]                         # B, D
+        z_reg = tokens[:, 1:, :].mean(dim=1)            # B, D  (mean patch tokens)
+
+        # heads
+        y_con, y_cat = self.tabPredictorHead(torch.cat([z_cls, z_reg], dim=1))
+
+        
+
+        return {
+            "tokens": tokens,
+            "con_mask_pred": y_con,
+            "cat_mask_pred": y_cat,
+            }
+    
+    # ---------- steps ----------
+
+    def step(self, batch, stage: str, just_forward=False):
+        if len(batch)==3:
+
+            image, features, valid_mask = batch
+        else : 
+            #TODO CHECK for other case
+            image, features, _ = batch
+            valid_mask = ~torch.isnan(features)
+
+        out = self(image)
+
+        if just_forward:
+            return {"out": out}
+
+        mask_cat = valid_mask[:, :self.tabPredictorHead.num_cat]  # categorical only
+        features_cat = features[:, :self.tabPredictorHead.num_cat]
+
+        mask_con = valid_mask[:, self.tabPredictorHead.num_cat:]  # continuous only
+        features_con = features[:, self.tabPredictorHead.num_cat:]
+
+        loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage=stage) if mask_con.any() else features.new_zeros(())
+        loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage=stage) if mask_cat.any() else features.new_zeros(())
+        loss = loss_reg + loss_cat 
+
+        # ---- logs ----
+
+        # losses
+
+        logs_losses = {
+            f"{stage}/loss_reg": loss_reg,
+            f"{stage}/loss_cat": loss_cat,
+            f"{stage}/loss": loss,
+        }
+
+        # metrics
+        m = self.stage_metrics[stage[0:2]]
+
+        #TODO log acc mask metrics 
+        logs_metrics = {
+            f"{stage}/mask_mse": m["mask_mse"],
+            # f"{stage}/cat_acc": self._get_cat_acc_mean(stage),
+        }
+
+        return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": features.size(0), "out": out}
+
+    def training_step(self, batch, batch_idx):
+        out = self.step(batch, stage="train")
+        # ---- logging ----
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        return out["loss"]
+    
+    def on_train_epoch_end(self):
+        self._log_r2_and_clear("train")
+
+
+    def validation_step(self, batch, batch_idx):
+        out = self.step(batch, "val")
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=True, sync_dist=True, batch_size=out["batch_size"])
+        
+        return out["loss"]
+
+    def on_validation_epoch_end(self):
+        self._log_r2_and_clear("val")
+
+    def configure_optimizers(self): # type: ignore
+
+        optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
+        scheduler = CosineAnnealingLR(
+            optimizer,
+            T_max=10,   # nombre d'epochs pour un cycle complet
+            eta_min=1e-6 )
+        return { "optimizer": optimizer, "lr_scheduler": scheduler}
+
+class ImageModule(NoTaxaImageModule):
+
+    def __init__(self,order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
+                 train_genus=True, **kwargs):
+        super().__init__(**kwargs)
+        
+        self.save_hyperparameters()
+
+        # classif sur CLS
+        self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+
+        # --- Metrics (par stage) ---
+        self.stage_metrics = nn.ModuleDict({
+            "tr": self._make_metrics(self.hparamsfield_lengths_tabular),
+            "va":   self._make_metrics(self.hparamsfield_lengths_tabular),
+        })
+
+
+    def _make_metrics(self, field_lengths_tabular):
+        # cat acc par colonne cat
+        cat_lengths = [field_lengths_tabular[i] for i in range(self.tabPredictorHead.num_cat)]
+        cat_acc = nn.ModuleList([
+            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+            for card in cat_lengths
+        ])
+
+
+        return nn.ModuleDict({
+            "mask_mse": torchmetrics.MeanSquaredError(),
+            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.order_num_classes),
+            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.family_num_classes),
+            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.genus_num_classes),
+            "cat_acc": cat_acc,
+        })
+    
+    # def _get_cat_acc_mean(self, stage: str) -> torch.Tensor:
+    #     cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
+    #     vals = [m.compute() for m in cat_acc_modules]   # <-- récupérer les scalaires
+    #     return torch.stack(vals).mean()
     
     def forward(self, x) -> Dict[str, torch.Tensor]:
         
@@ -228,36 +352,6 @@ class ImageModule(L.LightningModule):
         }
 
         return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": features.size(0), "out": out}
-
-    def training_step(self, batch, batch_idx):
-        out = self.step(batch, stage="train")
-        # ---- logging ----
-        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
-        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
-        return out["loss"]
-    
-    def on_train_epoch_end(self):
-        self._log_r2_and_clear("train")
-
-
-    def validation_step(self, batch, batch_idx):
-        out = self.step(batch, "val")
-        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
-        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=True, sync_dist=True, batch_size=out["batch_size"])
-        
-        return out["loss"]
-
-    def on_validation_epoch_end(self):
-        self._log_r2_and_clear("val")
-
-    def configure_optimizers(self): # type: ignore
-
-        optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
-        scheduler = CosineAnnealingLR(
-            optimizer,
-            T_max=10,   # nombre d'epochs pour un cycle complet
-            eta_min=1e-6 )
-        return { "optimizer": optimizer, "lr_scheduler": scheduler}
 
 class ImageMaskPredictorHead(nn.Module):
     '''Masked Tabular Reconstruction from tabular embeddings'''

@@ -4,13 +4,17 @@ data:
   dataset:
     data_frame_path: datasets/larve/preprocessed_always_image_v0_perfect.csv
     dir_image_path: datasets/larve
+    cpm_aug: 1
     n_features: 46
     batch_size: 124
     num_workers: 8
     multi_img_per_line: True
+  
+  field_lengths_tabular: [2,2,3,3,5,3,5,2,2]
+
     
   taxonomy:
-    field_lengths_tabular: [2,2,3,3,5,3,5,2,2]
+    
     n_order: 33
     n_family: 113
     n_genus: 384
@@ -23,12 +27,14 @@ model:
   image : 
     ckpt_path: runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
   multimodal: 
-    lr: 0.00001
-    weight_decay: 1.0e-05
-    lambda_classif: 1
-    lambda_recon: 1
-    lambda_clip: 0.5
-    lambda_encoders:  1
-    freeze_encoders: False
+    ckpt_path: runs/larve/multimodal/only_pair/checkpoints/last.ckpt
+    hprams:
+      lr: 0.00001
+      weight_decay: 1.0e-05
+      lambda_classif: 1
+      lambda_recon: 1
+      lambda_clip: 0.5
+      lambda_encoders:  1
+      freeze_encoders: False
 
 
