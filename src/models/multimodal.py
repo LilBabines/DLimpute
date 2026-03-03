@@ -11,7 +11,7 @@ from typing import Any, List, Tuple, Dict
 
 from src.models.tabular_models import Block,  TabularMaskPredictorHead
 from src.models.utils import CLIPLoss, MLP
-from src.dataset.predict_utils import reconstruct
+from src.dataset.predict_utils import reconstruct, reconstruct_raw
 
 from contextlib import nullcontext
 
@@ -284,15 +284,65 @@ class NoTaxaMultimodalModule(L.LightningModule):
         return out["loss"]
     
     def predict_step(self, batch, batch_idx):
-        x_image, x_tab, mask= batch
-        
-        out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
-        out_img = self.img_lit(x_image)["tokens"]
-        
-        out = self.forward(out_tab, out_img[:, 1:, :])
-        
-        return reconstruct(x_tab, out["con_mask_pred"], out["cat_mask_pred"],
-                        torch.isnan(x_tab), self.num_cat, self.num_con)
+        x_image, x_tab, mask = batch
+        n_mc = getattr(self, "_mc_n", 1)
+
+        if n_mc <= 1:
+            # standard single pass
+            out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
+            out_img = self.img_lit(x_image)["tokens"]
+            out = self.forward(out_tab, out_img[:, 1:, :])
+            return reconstruct(x_tab, out["con_mask_pred"], out["cat_mask_pred"],
+                               torch.isnan(x_tab), self.num_cat, self.num_con)
+
+        # --- MC Dropout: N forward passes with dropout active ---
+        nan_mask = torch.isnan(x_tab)
+        B, T = x_tab.shape
+
+        mc_preds = []
+        mc_confs = []
+
+        for _ in range(n_mc):
+            out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
+            out_img = self.img_lit(x_image)["tokens"]
+            out = self.forward(out_tab, out_img[:, 1:, :])
+
+            preds, confs = reconstruct_raw(
+                out["con_mask_pred"], out["cat_mask_pred"],
+                nan_mask, self.num_cat, self.num_con,
+            )
+            mc_preds.append(preds)
+            mc_confs.append(confs)
+
+        # stack: (N_mc, B, T)
+        mc_preds = torch.stack(mc_preds)
+        mc_confs = torch.stack(mc_confs)
+
+        # --- Aggregate ---
+        result = torch.full((B, T), float("nan"), device=x_tab.device)
+        confidence = torch.full((B, T), float("nan"), device=x_tab.device)
+
+        # continuous: mean prediction, std as uncertainty
+        for j in range(self.num_con):
+            col = self.num_cat + j
+            idx = nan_mask[:, col]
+            if idx.any():
+                vals = mc_preds[:, idx, col]  # (N_mc, n_missing)
+                result[idx, col] = vals.mean(dim=0)
+                confidence[idx, col] = vals.std(dim=0)  # lower = more confident
+
+        # categorical: majority vote, agreement ratio as confidence
+        for j in range(self.num_cat):
+            idx = nan_mask[:, j]
+            if idx.any():
+                votes = mc_preds[:, idx, j]  # (N_mc, n_missing)
+                mode_val = votes.mode(dim=0).values
+                agreement = (votes == mode_val.unsqueeze(0)).float().mean(dim=0)
+                result[idx, j] = mode_val
+                confidence[idx, j] = agreement  # higher = more confident
+
+        return result, confidence
+
 
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]

@@ -8,7 +8,7 @@ data :
     cpm_aug: 0.5
     unif_aug_p:  0.5
     unif_aug_ratio: 0.1  
-    batch_size: 64
+    batch_size: 128
     num_workers: 8
     multi_img_per_line: False
     with_taxonomy : False
@@ -19,16 +19,23 @@ data :
 model:
   tabular:
     ckpt_path: 
+    hprams:
+      lr: 0.00001
   image : 
     ckpt_path: 
   multimodal: 
     ckpt_path: 
     hprams:
-      lr: 0.00001
+      lr: 0.0001
       weight_decay: 1.0e-05
-      lambda_recon: 3.0
-      lambda_clip: 0.5
+      lambda_recon: 1.0
+      lambda_clip: 0.25
       lambda_encoders:  1
       freeze_encoders: False
 
 
+run:
+  name: v20
+
+trainer:
+  max_epochs: 500

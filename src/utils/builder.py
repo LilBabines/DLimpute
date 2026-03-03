@@ -49,12 +49,17 @@ def build_multi_datamodule(cfg: DictConfig):
 
 def build_image_datamodule(cfg: DictConfig):
     aug_img_train = build_train_tf(cfg)
-    aug_val = build_val_tf(cfg)
+    aug_img_val = build_val_tf(cfg)
 
     return ImageDatamodule(
         aug_img_train=aug_img_train,
-        aug_val=aug_val,
-        **cfg.data.dataset
+        aug_img_val=aug_img_val,
+        data_frame_path= cfg.data.dataset.data_frame_path,
+        dir_image_path= cfg.data.dataset.dir_image_path,
+        batch_size= cfg.data.dataset.batch_size,
+        num_workers= cfg.data.dataset.num_workers,
+        n_features= cfg.data.dataset.n_features,
+        with_taxonomy= cfg.data.dataset.with_taxonomy
     )
 
 def build_tabular_datamodule(cfg: DictConfig):
@@ -63,7 +68,7 @@ def build_tabular_datamodule(cfg: DictConfig):
         batch_size= cfg.data.dataset.batch_size,
         num_workers= cfg.data.dataset.num_workers,
         n_features= cfg.data.dataset.n_features,
-        cpm_aug= cfg.model.data.dataset.cpm_aug,
+        cpm_aug= cfg.data.dataset.cpm_aug,
     )
 
 

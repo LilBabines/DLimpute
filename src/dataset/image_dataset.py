@@ -4,52 +4,34 @@ import pandas as pd
 import ast
 import os
 from tqdm.auto import tqdm
-# from src.dataset.tabular_dataset import load_tabular_data
+from src.dataset.tabular_dataset import load_tabular_data
 from torchvision.transforms import Compose, Resize, ToTensor
 
 
-class ImageDataset(torch.utils.data.Dataset):
+class NoTaxa_ImageDataset(torch.utils.data.Dataset):
     def __init__(self, data_frame, dir_image_path, n_features, stage, augment=None):
 
-        
         self.data_frame = data_frame
         features = self.data_frame.iloc[:, :n_features].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.valid_mask = ~torch.isnan(self.features)
 
-
         self.dir_image_path = dir_image_path
-        dirname_image = os.path.dirname(self.dir_image_path)
 
         # Cache images into memory
         print("Caching images into memory...")
-        if os.path.exists(os.path.join(dirname_image, f'cached_{stage}.pt')):
-
-            self.cached_images = torch.load(os.path.join(dirname_image, f'cached_{stage}.pt'))
-            print("Loaded cached images from disk at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
-        else:
-            self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
-
-            for idx in tqdm(range(len(self.data_frame))):
-                img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-                img_path = os.path.join(self.dir_image_path, img_name)
-                image = torch.load(img_path)
-                self.cached_images[idx, ...] = image
-            print("Caching completed.")
-            print("save to disk cached images at : ", os.path.join(dirname_image, f'cached_{stage}.pt'))
-            torch.save(self.cached_images, os.path.join(dirname_image, f'cached_{stage}.pt'))
         
+        self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
+
+        for idx in tqdm(range(len(self.data_frame))):
+            img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
+            img_path = os.path.join(self.dir_image_path, img_name)
+            image = torch.load(img_path)
+            self.cached_images[idx, ...] = image
+        print("Caching completed.")
 
         self.augment = augment
 
-        order_idx = data_frame["order_idx"].values
-        family_idx = data_frame["family_idx"].values
-        genus_idx = data_frame["genus_idx"].values
-
-
-        self.order_idx = torch.tensor(order_idx, dtype=torch.long)
-        self.family_idx = torch.tensor(family_idx, dtype=torch.long)
-        self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
     
 
     def __len__(self) -> int:
@@ -69,35 +51,58 @@ class ImageDataset(torch.utils.data.Dataset):
         if self.augment is not None:
             image = self.augment(image)
         
-        return  image, self.features[idx].clone(), self.valid_mask[idx].clone(), self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
+        return  image, self.features[idx].clone(), self.valid_mask[idx].clone()
         
 
+class WithTaxa_ImageDataset(NoTaxa_ImageDataset):
+    def __init__(self, **kwargs):
+
+        order_idx = self.data_frame["order_idx"].values
+        family_idx = self.data_frame["family_idx"].values
+        genus_idx = self.data_frame["genus_idx"].values
+
+
+        self.order_idx = torch.tensor(order_idx, dtype=torch.long)
+        self.family_idx = torch.tensor(family_idx, dtype=torch.long)
+        self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
+    
+
+    def __len__(self) -> int:
+        return len(self.data_frame)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        
+        return  (*super.__getitem__(), self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx])
+    
 
 class ImageDatamodule(L.LightningDataModule):
     def __init__(
         self,
         data_frame_path: str,
         dir_image_path: str,
-        augment_train = None,
-        augment_val = None,
+        aug_img_train = None,
+        aug_img_val = None,
         batch_size: int = 32,
         num_workers: int = 8,
         n_features: int = 30,
+        with_taxonomy=False
     ):
         super().__init__()
         # self.save_hyperparameters()
         self.data_frame_path = data_frame_path
         self.dir_image_path = dir_image_path
-        self.augment_train = augment_train
-        self.augment_val = augment_val
+        self.aug_img_train = aug_img_train
+        self.aug_img_val = aug_img_val
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.n_features = n_features
+        self.with_taxonomy = with_taxonomy
 
     def setup(self, stage: str | None = None):
         dataframe_train, dataframe_val = load_tabular_data(self.data_frame_path)
-        self.train_dataset = ImageDataset(dataframe_train, self.dir_image_path, stage='train', augment=self.augment_train, n_features=self.n_features)
-        self.val_dataset = ImageDataset(dataframe_val, self.dir_image_path, stage='val', augment=self.augment_val, n_features=self.n_features)
+        DatasetCls = WithTaxa_ImageDataset if self.with_taxonomy else NoTaxa_ImageDataset
+        self.train_dataset = DatasetCls(dataframe_train, self.dir_image_path, stage='train', augment=self.aug_img_train, n_features=self.n_features)
+        self.val_dataset = DatasetCls(dataframe_val, self.dir_image_path, stage='val', augment=self.aug_img_val, n_features=self.n_features)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(

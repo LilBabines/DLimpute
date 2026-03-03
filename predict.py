@@ -32,8 +32,18 @@ def main(cfg: DictConfig):
         ltg_module=build_tabularmodule(cfg)
         datamodule=build_tabular_datamodule(cfg)
 
-    df_imputed = impute_dataframe(datamodule, ltg_module, trainer)
-    print(df_imputed.shape)
+    df_imputed = impute_dataframe(
+        datamodule, ltg_module, trainer,
+        n_mc=100,
+        con_max_std=0.3,
+        cat_min_agreement=0.8,
+    )
+
+    # accéder aux scores de confiance
+    df_confidence = df_imputed.attrs["confidence"]
+
+    df_imputed.to_csv(HydraConfig.get().runtime.output_dir+"/predict_imputation.csv", index=False)
+    df_confidence.to_csv(HydraConfig.get().runtime.output_dir+"/confidence_imputation.csv", index=False)
 
 if __name__ == "__main__":
 

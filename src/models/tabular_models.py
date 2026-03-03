@@ -14,7 +14,7 @@ import lightning as L
 import torchmetrics
 
 from src.models.utils import MLP, Block
-from src.dataset.predict_utils import reconstruct
+from src.dataset.predict_utils import reconstruct, reconstruct_raw, enable_mc_dropout
 
 class TabularTransformerEncoder(nn.Module):
     '''
@@ -182,6 +182,7 @@ class TabularTransformerEncoder(nn.Module):
         
         return x
 
+
 class TabularMaskPredictorHead(nn.Module):
     '''Masked Tabular Reconstruction from tabular embeddings'''
 
@@ -235,7 +236,6 @@ class TabularMaskPredictorHead(nn.Module):
         return con_x, cat_x
 
     
-
 class NoTaxaTabularModule(L.LightningModule):
     def __init__(self, field_lengths_tabular: List[int], lr: float = 1e-5, tabular_embedding_dim: int = 512, 
                  embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4, 
@@ -255,7 +255,8 @@ class NoTaxaTabularModule(L.LightningModule):
 
         self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
-
+        # for prediction
+        self.n_mc = 20
         # --- Losses ---
         self.reg_loss_fn = nn.MSELoss()
         self.cls_loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
@@ -427,11 +428,61 @@ class NoTaxaTabularModule(L.LightningModule):
         return out["loss"]
     
     def predict_step(self, batch, batch_idx):
-        x, mask= batch
-        out = self(x, mask=mask, mask_special=mask.clone())
+        x, mask = batch
+        n_mc = getattr(self, "n_mc", 1)
+        if n_mc <= 1:
+            # standard single pass
+            out = self(x, mask=mask, mask_special=mask.clone())
         
-        return reconstruct(x, out["con_mask_pred"], out["cat_mask_pred"],
-                        torch.isnan(x), self.num_cat, self.num_con)
+            return reconstruct(x, out["con_mask_pred"], out["cat_mask_pred"],
+                            torch.isnan(x), self.num_cat, self.num_con)
+
+        # --- MC Dropout: N forward passes with dropout active ---
+        enable_mc_dropout(self)
+
+        nan_mask = torch.isnan(x)
+        B, T = x.shape
+
+        mc_preds = []
+        mc_confs = []
+
+        for _ in range(n_mc):
+            out = self(x, mask=mask, mask_special=mask.clone())
+        
+            preds, confs = reconstruct_raw(out["con_mask_pred"], out["cat_mask_pred"],
+                            nan_mask, self.num_cat, self.num_con)
+            mc_preds.append(preds)
+            mc_confs.append(confs)
+
+        # stack: (N_mc, B, T)
+        mc_preds = torch.stack(mc_preds)
+        mc_confs = torch.stack(mc_confs)
+
+        # --- Aggregate ---
+        result = torch.full((B, T), float("nan"), device=x.device)
+        confidence = torch.full((B, T), float("nan"), device=x.device)
+
+        # continuous: mean prediction, std as uncertainty
+        for j in range(self.num_con):
+            col = self.num_cat + j
+            idx = nan_mask[:, col]
+            if idx.any():
+                vals = mc_preds[:, idx, col]  # (N_mc, n_missing)
+                result[idx, col] = vals.mean(dim=0)
+                confidence[idx, col] = vals.std(dim=0)  # lower = more confident
+
+        # categorical: majority vote, agreement ratio as confidence
+        for j in range(self.num_cat):
+            idx = nan_mask[:, j]
+            if idx.any():
+                votes = mc_preds[:, idx, j]  # (N_mc, n_missing)
+                mode_val = votes.mode(dim=0).values
+                agreement = (votes == mode_val.unsqueeze(0)).float().mean(dim=0)
+                result[idx, j] = mode_val
+                confidence[idx, j] = agreement  # higher = more confident
+
+        return result, confidence
+    
 
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]
@@ -473,9 +524,6 @@ class NoTaxaTabularModule(L.LightningModule):
             #     },
         }
 
-
-
-    
 
 class TabularModule(NoTaxaTabularModule):
     def __init__(self, order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
