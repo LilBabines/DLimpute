@@ -6,12 +6,13 @@ from hydra.utils import instantiate
 from omegaconf import DictConfig
 from src.dataset.multimodal_dataset import ImageTabularDatamodule
 from src.dataset.tabular_dataset import Tabular_Datamodule
+from src.dataset.image_dataset import ImageDatamodule
 from lightning.pytorch import Trainer
 from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
 
-from src.models.multimodal import MultimodalModule
-from src.models.image_models import ImageModule 
-from src.models.tabular_models import TabularModule
+from src.models.multimodal import MultimodalModule, NoTaxaMultimodalModule
+from src.models.image_models import ImageModule , NoTaxaImageModule
+from src.models.tabular_models import TabularModule, NoTaxaTabularModule
 from src.models.utils import load_state_dict_exclude
 
 from hydra.core.hydra_config import HydraConfig
@@ -37,25 +38,28 @@ def build_val_tf(cfg: DictConfig):
     ])
 
 def build_multi_datamodule(cfg: DictConfig):
-    augment_train = build_train_tf(cfg)
-    augment_val = build_val_tf(cfg)
+    aug_img_train = build_train_tf(cfg)
+    aug_img_val = build_val_tf(cfg)
 
     return ImageTabularDatamodule(
-        augment_train=augment_train,
-        augment_val=augment_val,
-        copy_past_mask_augmentation=cfg.model.tabular.transforms.cpm_augmentation_proba,
+        aug_img_train=aug_img_train,
+        aug_img_val=aug_img_val,
         **cfg.data.dataset
     )
 
 def build_image_datamodule(cfg: DictConfig):
-    augment_train = build_train_tf(cfg)
-    augment_val = build_val_tf(cfg)
+    aug_img_train = build_train_tf(cfg)
+    aug_img_val = build_val_tf(cfg)
 
-    return ImageTabularDatamodule(
-        augment_train=augment_train,
-        augment_val=augment_val,
-        copy_past_mask_augmentation=0,
-        **cfg.data.dataset
+    return ImageDatamodule(
+        aug_img_train=aug_img_train,
+        aug_img_val=aug_img_val,
+        data_frame_path= cfg.data.dataset.data_frame_path,
+        dir_image_path= cfg.data.dataset.dir_image_path,
+        batch_size= cfg.data.dataset.batch_size,
+        num_workers= cfg.data.dataset.num_workers,
+        n_features= cfg.data.dataset.n_features,
+        with_taxonomy= cfg.data.dataset.with_taxonomy
     )
 
 def build_tabular_datamodule(cfg: DictConfig):
@@ -64,7 +68,7 @@ def build_tabular_datamodule(cfg: DictConfig):
         batch_size= cfg.data.dataset.batch_size,
         num_workers= cfg.data.dataset.num_workers,
         n_features= cfg.data.dataset.n_features,
-        copy_past_mask_augmentation= cfg.model.tabular.transforms.cpm_augmentation_proba,
+        cpm_aug= cfg.data.dataset.cpm_aug,
     )
 
 
@@ -72,20 +76,32 @@ def get_taxo_nclasses(cfg: DictConfig):
     return cfg.data.taxonomy.n_order, cfg.data.taxonomy.n_family,cfg.data.taxonomy.n_genus
 
 def get_features_dims(cfg: DictConfig):
-    cat_flt = list(cfg.data.taxonomy.field_lengths_tabular)
+    cat_flt = list(cfg.data.field_lengths_tabular)
     flt = cat_flt + [1]*(cfg.data.dataset.n_features-len(cat_flt))
     return flt
 
 def build_imagemodule(cfg: DictConfig):
-    n_order, n_family, n_genus = get_taxo_nclasses(cfg)
-    img_lit = ImageModule(
+
+    if cfg.data.dataset.with_taxonomy:
+
+        n_order, n_family, n_genus = get_taxo_nclasses(cfg)
+        img_lit = ImageModule(
+            field_lengths_tabular=get_features_dims(cfg),
+            order_num_classes=n_order,
+            family_num_classes=n_family,
+            genus_num_classes=n_genus,
+            train_genus=cfg.data.taxonomy.train_genus,
+            **cfg.model.image.hprams
+        )
+        
+    else : 
+        img_lit = NoTaxaImageModule(
         field_lengths_tabular=get_features_dims(cfg),
-        order_num_classes=n_order,
-        family_num_classes=n_family,
-        genus_num_classes=n_genus,
-        train_genus=cfg.data.taxonomy.train_genus,
         **cfg.model.image.hprams
-    )
+        )
+
+
+
     if cfg.model.image.ckpt_path:
 
         load_state_dict_exclude(
@@ -95,15 +111,26 @@ def build_imagemodule(cfg: DictConfig):
     return img_lit
 
 def build_tabularmodule(cfg: DictConfig):
-    n_order, n_family, n_genus = get_taxo_nclasses(cfg)
-    img_lit = TabularModule(
-        field_lengths_tabular=get_features_dims(cfg),
-        order_num_classes=n_order,
-        family_num_classes=n_family,
-        genus_num_classes=n_genus,
-        train_genus=cfg.data.taxonomy.train_genus,
-        **cfg.model.tabular.hprams
-    )
+
+    if cfg.data.dataset.with_taxonomy:
+
+    
+        n_order, n_family, n_genus = get_taxo_nclasses(cfg)
+        img_lit = TabularModule(
+            field_lengths_tabular=get_features_dims(cfg),
+            order_num_classes=n_order,
+            family_num_classes=n_family,
+            genus_num_classes=n_genus,
+            train_genus=cfg.data.taxonomy.train_genus,
+            **cfg.model.tabular.hprams
+        )
+    
+    else :
+        img_lit = NoTaxaTabularModule(
+            field_lengths_tabular=get_features_dims(cfg),
+            **cfg.model.tabular.hprams
+        )
+
     if cfg.model.tabular.ckpt_path:
         load_state_dict_exclude(
             img_lit,
@@ -114,18 +141,36 @@ def build_tabularmodule(cfg: DictConfig):
 def build_multimodule(cfg: DictConfig):
     img_lit = build_imagemodule(cfg)
     tab_lit = build_tabularmodule(cfg)
-    n_order, n_family, n_genus = get_taxo_nclasses(cfg)
 
-    return MultimodalModule(
-        img_lit=img_lit,
-        tab_lit=tab_lit,
-        field_lengths_tabular=get_features_dims(cfg),
-        order_num_classes=n_order,
-        family_num_classes=n_family,
-        genus_num_classes=n_genus,
-        train_genus=cfg.data.taxonomy.train_genus,
-        **cfg.model.multimodal.hprams
-    )
+    if cfg.data.dataset.with_taxonomy:
+ 
+        n_order, n_family, n_genus = get_taxo_nclasses(cfg)
+
+        multi_lit = MultimodalModule(
+            img_lit=img_lit,
+            tab_lit=tab_lit,
+            field_lengths_tabular=get_features_dims(cfg),
+            order_num_classes=n_order,
+            family_num_classes=n_family,
+            genus_num_classes=n_genus,
+            train_genus=cfg.data.taxonomy.train_genus,
+            **cfg.model.multimodal.hprams
+        )
+    else :
+        multi_lit = NoTaxaMultimodalModule(
+            img_lit=img_lit,
+            tab_lit=tab_lit,
+            field_lengths_tabular=get_features_dims(cfg),
+            **cfg.model.multimodal.hprams
+        )
+
+    if cfg.model.multimodal.ckpt_path:
+        load_state_dict_exclude(
+            multi_lit,
+            ckpt_path=cfg.model.multimodal.ckpt_path,
+            exclude_keys=()
+        )
+    return multi_lit
 
 def build_callbacks(cfg: DictConfig):
     

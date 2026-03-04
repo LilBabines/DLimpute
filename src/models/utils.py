@@ -249,7 +249,7 @@ class Block(nn.Module):
         
 
 def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.", "classifier_family.","classifier_genus.")):
-    print("lord from ",ckpt_path)
+    print("Load from ",ckpt_path)
     ckpt = torch.load(ckpt_path, map_location="cpu")
     state = ckpt["state_dict"]
 
@@ -262,6 +262,10 @@ def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.",
         filtered[k] = v
 
     missing, unexpected = model.load_state_dict(filtered, strict=False)
-    print("Missing keys:", missing)
-    print("Unexpected keys:", unexpected)
+    if missing :
+        print("Missing keys:", missing)
     
+    if unexpected :
+        print("Unexpected keys:", unexpected)
+
+

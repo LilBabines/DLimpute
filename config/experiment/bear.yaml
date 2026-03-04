@@ -1,0 +1,41 @@
+# @package _global_
+
+data : 
+  dataset:
+    data_frame_path: datasets/mouquet_bear/bear_v20.csv
+    dir_image_path: datasets/mouquet_bear/jpg
+    n_features: 19
+    cpm_aug: 0.5
+    unif_aug_p:  0.5
+    unif_aug_ratio: 0.1  
+    batch_size: 128
+    num_workers: 8
+    multi_img_per_line: False
+    with_taxonomy : False
+  
+  field_lengths_tabular: [3]
+
+
+model:
+  tabular:
+    ckpt_path: 
+    hprams:
+      lr: 0.00001
+  image : 
+    ckpt_path: 
+  multimodal: 
+    ckpt_path: 
+    hprams:
+      lr: 0.0001
+      weight_decay: 1.0e-05
+      lambda_recon: 1.0
+      lambda_clip: 0.25
+      lambda_encoders:  1
+      freeze_encoders: False
+
+
+run:
+  name: v20
+
+trainer:
+  max_epochs: 500
