@@ -46,13 +46,15 @@ Place all continuous columns **after** the categorical ones. Missing values are 
 
 #### 3. `image_name`
 
-A column containing the filename of the associated image (e.g. `Salmo_trutta.png`). The directory containing all images is set separately in the config:
+A column named `image_name` containing the filename of the associated image (e.g. `Salmo_trutta.png`). The directory containing all images is set separately in the config:
 
 ```yaml
 data:
   dataset:
     dir_image_path: datasets/phenofish/images/
 ```
+For now datasets classes expect images of size (256x256)
+Becareful, for training speed up, datatset `__init__`  fonction cache images into RAM memory. 
 
 This column is only required when using the `image` or `multimodal` modalities.
 

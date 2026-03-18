@@ -9,6 +9,12 @@ from torchvision.transforms import Compose, Resize, ToTensor
 from PIL import Image
 import numpy as np
 
+
+
+TRANSFORM =Compose([
+    Resize((256, 256)),  # adapte la taille selon ton besoin
+])
+
 class NoTaxa_ImageDataset(torch.utils.data.Dataset):
     def __init__(self, data_frame, dir_image_path, n_features, stage, augment=None):
 
@@ -30,12 +36,12 @@ class NoTaxa_ImageDataset(torch.utils.data.Dataset):
 
             if ext == '.pt':
                 img_path = os.path.join(self.dir_image_path, img_name)
-                image = torch.load(img_path)
+                image = TRANSFORM(torch.load(img_path))
             else:
                 # .png, .jpg, .jpeg, .bmp, .tiff, etc.
                 img_path = os.path.join(self.dir_image_path, img_name)
                 image = Image.open(img_path).convert("RGB")
-                image = self.transform(image) if self.transform else torch.tensor(np.array(image)).permute(2, 0, 1).float() / 255.0
+                image = TRANSFORM(ToTensor()(image))
 
             self.cached_images[idx, ...] = image
         print("Caching completed.")
