@@ -7,6 +7,8 @@ import ast
 import random
 from torch.utils.data import DataLoader, Dataset
 from src.dataset.tabular_dataset import load_tabular_data
+from PIL import Image
+import numpy as np
 
 def parse_list(x):
         
@@ -51,10 +53,18 @@ class MultiImage_Tabular_Dataset(Dataset):
         print("Caching images into memory...")
 
         self.cached_images = torch.zeros(len(unique_img_files), 3, 256, 256)
-        for idx,f in enumerate(unique_img_files):
-            img_path = os.path.join(self.dir_image_path, f.replace('.png', '.pt'))
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
+        for idx in tqdm(range(len(data_frame))):
+            img_name = data_frame.iloc[idx]["image_name"]
+            ext = os.path.splitext(img_name)[1].lower()
+
+            if ext == '.pt':
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+            else:
+                # .png, .jpg, .jpeg, .bmp, .tiff, etc.
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = Image.open(img_path).convert("RGB")
+                image = self.transform(image) if self.transform else torch.tensor(np.array(image)).permute(2, 0, 1).float() / 255.0
 
         self.aug = aug
 
@@ -210,10 +220,18 @@ class NoTaxa_ImageTabularDataset(Dataset):
         self.cached_images = torch.zeros(len(data_frame), 3, 256, 256)
 
         for idx in tqdm(range(len(data_frame))):
-            img_name = data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-            img_path = os.path.join(self.dir_image_path, img_name)
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
+            img_name = data_frame.iloc[idx]["image_name"]
+            ext = os.path.splitext(img_name)[1].lower()
+
+            if ext == '.pt':
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+            else:
+                # .png, .jpg, .jpeg, .bmp, .tiff, etc.
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = Image.open(img_path).convert("RGB")
+                image = self.transform(image) if self.transform else torch.tensor(np.array(image)).permute(2, 0, 1).float() / 255.0
+
         print("Caching completed.")
 
         self.aug = aug
@@ -293,11 +311,19 @@ class PredictImageTabularDataset(Dataset):
         
         self.cached_images = torch.zeros(len(data_frame), 3, 256, 256)
 
-        for idx in tqdm(range(len(self.data_frame))):
-            img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-            img_path = os.path.join(self.dir_image_path, img_name)
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
+        for idx in tqdm(range(len(data_frame))):
+            img_name = data_frame.iloc[idx]["image_name"]
+            ext = os.path.splitext(img_name)[1].lower()
+
+            if ext == '.pt':
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+            else:
+                # .png, .jpg, .jpeg, .bmp, .tiff, etc.
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = Image.open(img_path).convert("RGB")
+                image = self.transform(image) if self.transform else torch.tensor(np.array(image)).permute(2, 0, 1).float() / 255.0
+                
         print("Caching completed.")
         self.aug = aug
 

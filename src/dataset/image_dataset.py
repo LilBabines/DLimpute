@@ -6,7 +6,8 @@ import os
 from tqdm.auto import tqdm
 from src.dataset.tabular_dataset import load_tabular_data
 from torchvision.transforms import Compose, Resize, ToTensor
-
+from PIL import Image
+import numpy as np
 
 class NoTaxa_ImageDataset(torch.utils.data.Dataset):
     def __init__(self, data_frame, dir_image_path, n_features, stage, augment=None):
@@ -23,10 +24,19 @@ class NoTaxa_ImageDataset(torch.utils.data.Dataset):
         
         self.cached_images = torch.zeros(len(self.data_frame), 3, 256, 256)
 
-        for idx in tqdm(range(len(self.data_frame))):
-            img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-            img_path = os.path.join(self.dir_image_path, img_name)
-            image = torch.load(img_path)
+        for idx in tqdm(range(len(data_frame))):
+            img_name = data_frame.iloc[idx]["image_name"]
+            ext = os.path.splitext(img_name)[1].lower()
+
+            if ext == '.pt':
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = torch.load(img_path)
+            else:
+                # .png, .jpg, .jpeg, .bmp, .tiff, etc.
+                img_path = os.path.join(self.dir_image_path, img_name)
+                image = Image.open(img_path).convert("RGB")
+                image = self.transform(image) if self.transform else torch.tensor(np.array(image)).permute(2, 0, 1).float() / 255.0
+
             self.cached_images[idx, ...] = image
         print("Caching completed.")
 
