@@ -237,8 +237,8 @@ class ImageModule(NoTaxaImageModule):
 
         # --- Metrics (par stage) ---
         self.stage_metrics = nn.ModuleDict({
-            "tr": self._make_metrics(self.hparamsfield_lengths_tabular),
-            "va":   self._make_metrics(self.hparamsfield_lengths_tabular),
+            "tr": self._make_metrics(self.hparams.field_lengths_tabular),
+            "va":   self._make_metrics(self.hparams.field_lengths_tabular),
         })
 
 

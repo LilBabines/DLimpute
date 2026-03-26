@@ -2,32 +2,33 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/preprocessed_always_image_v0_perfect.csv
-    dir_image_path: datasets/larve
+    data_frame_path: datasets/larve/new_name_image_always_with_trait_perfect.csv
+    dir_image_path: datasets/larve/image_pt
     cpm_aug: 1
     n_features: 46
     batch_size: 124
     num_workers: 8
-    multi_img_per_line: True
+    multi_img_per_line: False
+    with_taxonomy: True
   
-  field_lengths_tabular: [2,2,3,3,5,3,5,2,2]
+  field_lengths_tabular: [2,2,3,3,5,3,5,2,3]
 
     
   taxonomy:
     
-    n_order: 33
-    n_family: 113
-    n_genus: 384
+    n_order: 50
+    n_family: 279
+    n_genus: 1622
     train_genus: true
 
 
 model:
   tabular:
-    ckpt_path: runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
+    ckpt_path: #runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
   image : 
-    ckpt_path: runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
+    ckpt_path: #runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
   multimodal: 
-    ckpt_path: runs/larve/multimodal/only_pair/checkpoints/last.ckpt
+    ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
     hprams:
       lr: 0.00001
       weight_decay: 1.0e-05

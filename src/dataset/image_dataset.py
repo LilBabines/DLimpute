@@ -72,7 +72,7 @@ class NoTaxa_ImageDataset(torch.utils.data.Dataset):
 
 class WithTaxa_ImageDataset(NoTaxa_ImageDataset):
     def __init__(self, **kwargs):
-
+        super().__init__(**kwargs)
         order_idx = self.data_frame["order_idx"].values
         family_idx = self.data_frame["family_idx"].values
         genus_idx = self.data_frame["genus_idx"].values
@@ -117,8 +117,8 @@ class ImageDatamodule(L.LightningDataModule):
     def setup(self, stage: str | None = None):
         dataframe_train, dataframe_val = load_tabular_data(self.data_frame_path)
         DatasetCls = WithTaxa_ImageDataset if self.with_taxonomy else NoTaxa_ImageDataset
-        self.train_dataset = DatasetCls(dataframe_train, self.dir_image_path, stage='train', augment=self.aug_img_train, n_features=self.n_features)
-        self.val_dataset = DatasetCls(dataframe_val, self.dir_image_path, stage='val', augment=self.aug_img_val, n_features=self.n_features)
+        self.train_dataset = DatasetCls(data_frame=dataframe_train, dir_image_path=self.dir_image_path, stage='train', augment=self.aug_img_train, n_features=self.n_features)
+        self.val_dataset = DatasetCls(data_frame=dataframe_val, dir_image_path=self.dir_image_path, stage='val', augment=self.aug_img_val, n_features=self.n_features)
 
     def train_dataloader(self):
         return torch.utils.data.DataLoader(
