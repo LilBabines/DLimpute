@@ -23,7 +23,6 @@ class NoTaxa_TabularDataset(Dataset):
         self.data_frame = data_frame
         self.data_frame
         features = data_frame.iloc[:, :n_features].values
-
         self.features = torch.tensor(features, dtype=torch.float32)
         self.mask = torch.isnan(self.features)
         self.valid_mask = ~self.mask

@@ -1,6 +1,6 @@
 hydra:
   run:
-    dir: runs/${hydra:runtime.choices.experiment}/${hydra:runtime.choices.modality}/${run.name}
+    dir: runs/benchmark_noemie/${run.name}
 
 run:
   training_name: ${hydra:run.dir}  # pointe vers le même dossier

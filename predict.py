@@ -35,8 +35,8 @@ def main(cfg: DictConfig):
     df_imputed = impute_dataframe(
         datamodule, ltg_module, trainer,
         n_mc=100,
-        con_max_std=0.3,
-        cat_min_agreement=0.8,
+        con_max_std=None,
+        cat_min_agreement=None,
     )
 
     # accéder aux scores de confiance

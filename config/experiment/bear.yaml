@@ -3,12 +3,12 @@
 data : 
   dataset:
     data_frame_path: datasets/mouquet_bear/bear_v20.csv
-    dir_image_path: datasets/mouquet_bear/jpg
-    n_features: 19
+    dir_image_path: 
+    n_features: 8
     cpm_aug: 0.5
     unif_aug_p:  0.5
-    unif_aug_ratio: 0.1  
-    batch_size: 128
+    unif_aug_ratio: 0.2  
+    batch_size: 64
     num_workers: 8
     multi_img_per_line: False
     with_taxonomy : False
@@ -38,4 +38,4 @@ run:
   name: v20
 
 trainer:
-  max_epochs: 500
+  max_epochs: 400

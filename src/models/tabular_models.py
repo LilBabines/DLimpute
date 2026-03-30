@@ -159,7 +159,6 @@ class TabularTransformerEncoder(nn.Module):
 
     
     def forward(self, x: torch.Tensor, mask: torch.Tensor=None, mask_special: torch.Tensor=None) -> torch.Tensor: # pyright: ignore[reportArgumentType]
-        assert torch.isnan(x[mask]).all()  # mask: true for missing positions
 
         x = self.embedding(x, mask_special=mask_special, valid_mask=~mask)
 
@@ -348,28 +347,31 @@ class NoTaxaTabularModule(L.LightningModule):
         return loss
 
     def _cat_mask_loss(self, x_cat, cat_pred_list, recon_mask_cat, stage: str):
-        total_loss = 0.0
+        total_loss = torch.tensor(0.0, device=x_cat.device)
         total_count = 0
-        
+
         cat_acc_list = self.stage_metrics[stage[0:2]]["cat_acc"]
 
         for j in range(self.num_cat):
             idx = recon_mask_cat[:, j]
-            if idx.sum() == 0:
+            n = idx.sum().item()
+            if n == 0:
                 continue
 
             target = x_cat[idx, j].long()
-            pred = cat_pred_list[j][idx]
+            pred   = cat_pred_list[j][idx]
             loss_j = self.cls_loss_fn(pred, target)
 
-            total_loss += loss_j
-            total_count += idx.sum()
+            total_loss  = total_loss + loss_j   # accum non-pondéré par colonne
+            total_count += 1                    # on divise par nb de colonnes actives
 
             cat_acc_list[j].update(pred, target)
 
         if total_count == 0:
-            return torch.tensor(0.0, device=x_cat.device)
+            return total_loss           # 0.0
         return total_loss / total_count
+
+        
 
     # ---------- ONE step ----------
     def step(self, batch: Tuple[torch.Tensor, ...], stage: str,just_forward=False) :
@@ -404,16 +406,30 @@ class NoTaxaTabularModule(L.LightningModule):
 
         logs_losses = {
             f"{stage}/loss_total": total,
-            f"{stage}/loss_reg": con_loss,
-            f"{stage}/loss_reg": cat_loss,
+            f"{stage}/loss_con":   con_loss,
+            f"{stage}/loss_cat":   cat_loss, 
         }
 
         logs_metrics = {
             f"{stage}/mask_mse": m["mask_mse"],
         }
 
-        return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": x.size(0),"recon_mask_cat": recon_mask_cat, "recon_mask_con": recon_mask_con, "out": out}
+        # Ajout des métriques catégorielles
+        if self.num_cat > 0:
+            cat_acc_list = m["cat_acc"]
+            for j, acc_metric in enumerate(cat_acc_list):
+                logs_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
 
+        return {
+            "loss": total,
+            "logs_losses": logs_losses,
+            "logs_metrics": logs_metrics,
+            "batch_size": x.size(0),
+            "recon_mask_cat": recon_mask_cat,
+            "recon_mask_con": recon_mask_con,
+            "out": out,
+        }
+    
     # ---------- Lightning hooks ----------
     def training_step(self, batch, batch_idx):
         out = self.step(batch, "train")
@@ -639,10 +655,15 @@ class TabularModule(NoTaxaTabularModule):
         }
 
         logs_metrics = {
-            f"{stage}/mask_mse": m["mask_mse"],
-            f"{stage}/acc_order": m["order_acc"],
+            f"{stage}/mask_mse":   m["mask_mse"],
+            f"{stage}/acc_order":  m["order_acc"],
             f"{stage}/acc_family": m["family_acc"],
-            f"{stage}/acc_genus": m["genus_acc"],
+            f"{stage}/acc_genus":  m["genus_acc"],
         }
+
+        # Ajout des métriques catégorielles
+        if self.num_cat > 0:
+            for j, acc_metric in enumerate(m["cat_acc"]):
+                logs_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
 
         return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": x.size(0),"recon_mask_cat": recon_mask_cat, "recon_mask_con": recon_mask_con, "out": out}
