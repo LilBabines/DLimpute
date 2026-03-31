@@ -20,7 +20,7 @@ model:
   tabular:
     ckpt_path: 
     hprams:
-      lr: 0.00001
+      lr: 0.000001
   image : 
     ckpt_path: 
   multimodal: 
@@ -38,4 +38,4 @@ run:
   name: v20
 
 trainer:
-  max_epochs: 400
+  max_epochs: 1000
