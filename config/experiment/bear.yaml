@@ -38,4 +38,4 @@ run:
   name: v20
 
 trainer:
-  max_epochs: 1000
+  max_epochs: 5
