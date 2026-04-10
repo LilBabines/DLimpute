@@ -192,6 +192,7 @@ class WithTaxa_ImageTabularDataset(NoTaxa_ImageTabularDataset):
 
 class PredictImageTabularDataset(Dataset):
     def __init__(self, data_frame, dir_image_path, n_features=46, aug=None):
+        self.data_frame = data_frame
         self.features, self.mask, _ = load_features(data_frame, n_features)
         self.cached_images = cache_images(data_frame, dir_image_path)
         self.aug = aug
