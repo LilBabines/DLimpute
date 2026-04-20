@@ -46,6 +46,7 @@ class PredictImageDataset(Dataset):
     """Prediction dataset for image-only mode (no augmentation by default)."""
 
     def __init__(self, data_frame, dir_image_path, n_features=46, augment=None):
+        self.data_frame = data_frame
         self.features, self.mask, _ = load_features(data_frame, n_features)
         self.cached_images = cache_images(data_frame, dir_image_path)
         self.augment = augment

@@ -60,6 +60,7 @@ class WithTaxa_TabularDataset(NoTaxa_TabularDataset):
 
 class PredictTabularDataset(Dataset):
     def __init__(self, data_frame, n_features=46):
+        self.data_frame = data_frame
         self.features, self.mask, _ = load_features(data_frame, n_features)
 
     def __len__(self) -> int:

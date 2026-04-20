@@ -10,7 +10,7 @@ callbacks:
     dirpath: ${hydra:run.dir}/checkpoints
     filename: best-{epoch}
     save_top_k: 1
-    mode: min
+    mode: max
     save_last: true
 
     # Callback optionnel

@@ -69,6 +69,70 @@ def _cache_images_by_paths(unique_img_files, dir_image_path):
 # ---------------------------------------------------------------------------
 #  Multi-image datasets
 # ---------------------------------------------------------------------------
+from torchvision.transforms import Compose, Resize, ToTensor
+from PIL import Image
+
+from src.dataset.utils import (
+    load_tabular_data,
+    load_features,
+    copy_paste_masks,
+    augment_mask,
+    cache_images,
+    load_taxa,
+    parse_list,
+    TRANSFORM,
+)
+
+
+# ---------------------------------------------------------------------------
+#  Helpers for multi-image datasets
+# ---------------------------------------------------------------------------
+
+def _build_image_index(data_frame):
+    """Build a deduplicated image index from the 'img_files' column.
+
+    Returns:
+        unique_img_files: list of unique file paths
+        dataset_img_idx: list[list[int]] – per-row indices into unique_img_files
+    """
+    path_to_id: dict[str, int] = {}
+    unique_img_files: list[str] = []
+    dataset_img_idx: list[list[int]] = []
+
+    for s in data_frame["img_files"].tolist():
+        list_img = parse_list(s)
+        img_idx = []
+        for p in list_img:
+            if p not in path_to_id:
+                path_to_id[p] = len(unique_img_files)
+                unique_img_files.append(p)
+            img_idx.append(path_to_id[p])
+        dataset_img_idx.append(img_idx)
+
+    return unique_img_files, dataset_img_idx
+
+
+def _cache_images_by_paths(unique_img_files, dir_image_path):
+    """Cache a list of unique image paths into a (N, 3, 256, 256) tensor."""
+    cached = torch.zeros(len(unique_img_files), 3, 256, 256)
+    print("Caching images into memory...")
+    for idx, img_name in enumerate(tqdm(unique_img_files)):
+        ext = os.path.splitext(img_name)[1].lower()
+        img_path = os.path.join(dir_image_path, img_name)
+
+        if ext == ".pt":
+            image = TRANSFORM(torch.load(img_path, weights_only=True))
+        else:
+            image = TRANSFORM(ToTensor()(Image.open(img_path).convert("RGB")))
+
+        cached[idx] = image
+    print("Caching completed.")
+    return cached
+
+
+# ---------------------------------------------------------------------------
+#  Multi-image datasets
+# ---------------------------------------------------------------------------
 
 class MultiImage_Tabular_Dataset(Dataset):
     def __init__(
@@ -192,6 +256,7 @@ class WithTaxa_ImageTabularDataset(NoTaxa_ImageTabularDataset):
 
 class PredictImageTabularDataset(Dataset):
     def __init__(self, data_frame, dir_image_path, n_features=46, aug=None):
+        self.data_frame = data_frame
         self.features, self.mask, _ = load_features(data_frame, n_features)
         self.cached_images = cache_images(data_frame, dir_image_path)
         self.aug = aug
