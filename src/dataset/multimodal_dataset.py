@@ -19,6 +19,7 @@ class MultiImage_Tabular_Dataset(Dataset):
 
     def __init__(self, data_frame, dir_image_path, n_features=46, aug=None, stage='train', cpm_aug: float = 1, seed = 6):
 
+        self.data_frame = data_frame
         features = data_frame.iloc[:, :n_features].values
         self.features = torch.tensor(features, dtype=torch.float32)
         self.mask = torch.isnan(self.features)
@@ -337,7 +338,8 @@ class ImageTabularDatamodule(L.LightningDataModule):
         aug_img_val = None,
         n_features: int = 46,
         multi_img_per_line = False,
-        with_taxonomy = True
+        with_taxonomy = True,
+        with_trait = None #TODO fix it on every class......
     ):
         super().__init__()
         # self.save_hyperparameters()

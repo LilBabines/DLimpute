@@ -8,9 +8,9 @@ callbacks:
   - _target_: lightning.pytorch.callbacks.ModelCheckpoint
     monitor: val/r2_reconstruction
     dirpath: ${hydra:run.dir}/checkpoints
-    filename: best-{epoch}
+    filename: best
     save_top_k: 1
-    mode: min
+    mode: max
     save_last: true
 
     # Callback optionnel
@@ -18,7 +18,7 @@ callbacks:
   #   _target_: lightning.pytorch.callbacks.EarlyStopping
   #   monitor: val/r2_reconstruction
   #   patience: 20
-  #   mode: min
+  #   mode: max
   #   verbose: true
 
 logger :

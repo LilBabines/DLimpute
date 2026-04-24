@@ -21,7 +21,6 @@ class NoTaxa_TabularDataset(Dataset):
     def __init__(self, data_frame, n_features=46,unif_aug_p:float =0.5, unif_aug_ratio:float=0.2, cpm_aug: float = 0.5):
         
         self.data_frame = data_frame
-        self.data_frame
         features = data_frame.iloc[:, :n_features].values
 
         self.features = torch.tensor(features, dtype=torch.float32)
@@ -42,7 +41,7 @@ class NoTaxa_TabularDataset(Dataset):
     def __len__(self) -> int:
         return len(self.data_frame)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Returns:
             tabular_feature: (num_features,) float32
@@ -73,13 +72,13 @@ class NoTaxa_TabularDataset(Dataset):
     
 
 class WithTaxa_TabularDataset(NoTaxa_TabularDataset):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *args, **kwargs):
+        super().__init__( *args,**kwargs)
 
         order_idx = self.data_frame["order_idx"].values
         family_idx = self.data_frame["family_idx"].values
 
-        self.data_frame.loc[self.self.data_frame["genus_idx"].isna(), "genus_idx"] = -1
+        self.data_frame.loc[self.data_frame["genus_idx"].isna(), "genus_idx"] = -1
         self.data_frame["genus_idx"] = self.data_frame["genus_idx"].astype(int)
 
         genus_idx = self.data_frame["genus_idx"].values
@@ -89,8 +88,8 @@ class WithTaxa_TabularDataset(NoTaxa_TabularDataset):
         self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
 
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        return (*super.__getitem__(), self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx])
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        return (*super().__getitem__(idx), self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx])
 
 
 
@@ -133,6 +132,7 @@ class Tabular_Datamodule(L.LightningDataModule):
         with_taxonomy = False,
     ):
         super().__init__()
+
         self.data_frame_path = data_frame_path
         self.batch_size = batch_size
         self.num_workers = num_workers
@@ -144,6 +144,7 @@ class Tabular_Datamodule(L.LightningDataModule):
 
         
         DatasetCls = WithTaxa_TabularDataset if self.with_taxonomy else NoTaxa_TabularDataset
+
 
         if stage=='fit':
             train_df, val_df = load_tabular_data(self.data_frame_path)

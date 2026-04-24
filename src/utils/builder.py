@@ -11,7 +11,7 @@ from lightning.pytorch import Trainer
 from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger
 
 from src.models.multimodal import MultimodalModule, NoTaxaMultimodalModule
-from src.models.image_models import ImageModule , NoTaxaImageModule
+from src.models.image_models import ImageModule , NoTaxaImageModule, OnlyTaxaImageModule
 from src.models.tabular_models import TabularModule, NoTaxaTabularModule
 from src.models.utils import load_state_dict_exclude
 
@@ -59,7 +59,8 @@ def build_image_datamodule(cfg: DictConfig):
         batch_size= cfg.data.dataset.batch_size,
         num_workers= cfg.data.dataset.num_workers,
         n_features= cfg.data.dataset.n_features,
-        with_taxonomy= cfg.data.dataset.with_taxonomy
+        with_taxonomy= cfg.data.dataset.with_taxonomy,
+        with_trait= cfg.data.dataset.with_trait
     )
 
 def build_tabular_datamodule(cfg: DictConfig):
@@ -68,6 +69,7 @@ def build_tabular_datamodule(cfg: DictConfig):
         batch_size= cfg.data.dataset.batch_size,
         num_workers= cfg.data.dataset.num_workers,
         n_features= cfg.data.dataset.n_features,
+        with_taxonomy= cfg.data.dataset.with_taxonomy,
         cpm_aug= cfg.data.dataset.cpm_aug,
     )
 
@@ -82,24 +84,36 @@ def get_features_dims(cfg: DictConfig):
 
 def build_imagemodule(cfg: DictConfig):
 
-    if cfg.data.dataset.with_taxonomy:
+    if cfg.data.dataset.with_trait:
 
-        n_order, n_family, n_genus = get_taxo_nclasses(cfg)
-        img_lit = ImageModule(
+        if cfg.data.dataset.with_taxonomy:
+
+            n_order, n_family, n_genus = get_taxo_nclasses(cfg)
+            img_lit = ImageModule(
+                field_lengths_tabular=get_features_dims(cfg),
+                order_num_classes=n_order,
+                family_num_classes=n_family,
+                genus_num_classes=n_genus,
+                train_genus=cfg.data.taxonomy.train_genus,
+                **cfg.model.image.hprams
+            )
+            
+        else : 
+            img_lit = NoTaxaImageModule(
             field_lengths_tabular=get_features_dims(cfg),
-            order_num_classes=n_order,
-            family_num_classes=n_family,
-            genus_num_classes=n_genus,
-            train_genus=cfg.data.taxonomy.train_genus,
             **cfg.model.image.hprams
-        )
+            )
+    else :
+        assert cfg.data.dataset.with_taxonomy, "Have to train on trait or taxonomy"
         
-    else : 
-        img_lit = NoTaxaImageModule(
-        field_lengths_tabular=get_features_dims(cfg),
-        **cfg.model.image.hprams
-        )
-
+        n_order, n_family, n_genus = get_taxo_nclasses(cfg)
+        img_lit = OnlyTaxaImageModule(
+                order_num_classes=n_order,
+                family_num_classes=n_family,
+                genus_num_classes=n_genus,
+                train_genus=cfg.data.taxonomy.train_genus,
+                **cfg.model.image.hprams
+            )
 
 
     if cfg.model.image.ckpt_path:

@@ -222,6 +222,135 @@ class NoTaxaImageModule(L.LightningModule):
             eta_min=1e-6 )
         return { "optimizer": optimizer, "lr_scheduler": scheduler}
 
+
+class OnlyTaxaImageModule(L.LightningModule):
+
+    def __init__(self,order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
+                 train_genus =True,
+                  lr: float = 1e-5,
+                 backbone_name="vit_small_patch32_224" ):
+        super().__init__()
+        self.save_hyperparameters()
+        
+        self.backbone = build_model_backbone(backbone_name=backbone_name)
+        self.embedding_dim = self.backbone.num_features  # timm: dimension embedding
+
+        # classif sur CLS
+        self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
+        self.classifier_family = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
+        self.classifier_genus  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
+
+        self.lr = lr
+
+        self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1) #
+
+        # --- Metrics (par stage) ---
+        self.stage_metrics = nn.ModuleDict({
+            "tr": self._make_metrics(),
+            "va":   self._make_metrics(),
+        })
+
+    def _make_metrics(self):
+        
+
+        return nn.ModuleDict({
+            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.order_num_classes),
+            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.family_num_classes),
+            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.genus_num_classes),
+        })
+
+    
+    def forward(self, x) -> Dict[str, torch.Tensor]:
+        
+        tokens = self.backbone.forward_features(x)      # B, N+1, D (cas ViT timm)
+
+
+        z_cls = tokens[:, 0, :]   
+
+        y_order  = self.classifier_order(z_cls)
+        y_family = self.classifier_family(z_cls)
+        y_genus  = self.classifier_genus(z_cls)
+        
+
+        return {
+            "tokens": tokens,
+            "order_logits": y_order,
+            "family_logits": y_family,
+            "genus_logits": y_genus, 
+            }
+    
+    # ---------- steps ----------
+
+    def step(self, batch, stage: str, just_forward=False):
+        
+
+        image,  order, family, genus = batch
+       
+
+        out = self(image)
+
+        if just_forward:
+            return {"out": out}
+
+        loss_clf_order  = self.cls_loss_fn(out["order_logits"],  order)
+        loss_clf_family = self.cls_loss_fn(out["family_logits"], family)
+        loss_clf_genus  = self.cls_loss_fn(out["genus_logits"],  genus) if not (genus==-1).all() and self.hparams.train_genus  else loss_clf_family.new_zeros(())
+
+        loss_clf = loss_clf_order + loss_clf_family + loss_clf_genus *self.hparams.train_genus
+
+        loss = loss_clf
+        # ---- logs ----
+
+        # losses
+
+        logs_losses = {
+            f"{stage}/loss": loss,
+            f"{stage}/loss_clf_order": loss_clf_order,
+            f"{stage}/loss_clf_family": loss_clf_family,
+            f"{stage}/loss_clf_genus": loss_clf_genus,
+        }
+
+        # metrics
+        m = self.stage_metrics[stage[0:2]]
+        m["order_acc"].update(out["order_logits"], order)
+        m["family_acc"].update(out["family_logits"], family)
+        m["genus_acc"].update(out["genus_logits"], genus)
+
+        logs_metrics = {
+            f"{stage}/accuracy_order": m["order_acc"],
+            f"{stage}/accuracy_family": m["family_acc"],
+            f"{stage}/accuracy_genus": m["genus_acc"],
+        }
+
+        return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics, "batch_size": order.size(0), "out": out}
+
+    def training_step(self, batch, batch_idx):
+        out = self.step(batch, stage="train")
+        # ---- logging ----
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        return out["loss"]
+    
+    
+    def validation_step(self, batch, batch_idx):
+        out = self.step(batch, "val")
+        self.log_dict(out["logs_losses"], on_step=False, on_epoch=True, prog_bar=False, sync_dist=True, batch_size=out["batch_size"])
+        self.log_dict(out["logs_metrics"], on_step=False, on_epoch=True, prog_bar=True, sync_dist=True, batch_size=out["batch_size"])
+        
+        return out["loss"]
+
+
+    def configure_optimizers(self): # type: ignore
+
+        optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
+        scheduler = CosineAnnealingLR(
+            optimizer,
+            T_max=10,   # nombre d'epochs pour un cycle complet
+            eta_min=1e-6 )
+        return { "optimizer": optimizer, "lr_scheduler": scheduler}
+
+
+
 class ImageModule(NoTaxaImageModule):
 
     def __init__(self,order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
@@ -237,8 +366,8 @@ class ImageModule(NoTaxaImageModule):
 
         # --- Metrics (par stage) ---
         self.stage_metrics = nn.ModuleDict({
-            "tr": self._make_metrics(self.hparamsfield_lengths_tabular),
-            "va":   self._make_metrics(self.hparamsfield_lengths_tabular),
+            "tr": self._make_metrics(self.hparams.field_lengths_tabular),
+            "va":   self._make_metrics(self.hparams.field_lengths_tabular),
         })
 
 

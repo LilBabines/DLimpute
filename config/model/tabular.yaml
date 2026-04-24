@@ -1,6 +1,6 @@
 tabular: 
   hprams :
-    lr: 1e-5
+    lr: 5e-6
     tabular_embedding_dim: 512
     embedding_dropout: 0.1
     drop_rate: 0.1

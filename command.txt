@@ -1,0 +1,6 @@
+python predict.py `
+            modality=tabular `
+            experiment=larve `
+            data.dataset.data_frame_path="datasets/larve/block_masking/benchmark_full_1.csv" `
+            run.name="block_masking/benchmark_full_1" `
+            model.tabular.ckpt_path="runs/larve/tabular/block_masking/benchmark_full_1/checkpoints/best.ckpt"

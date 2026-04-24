@@ -285,8 +285,9 @@ class NoTaxaMultimodalModule(L.LightningModule):
     
     def predict_step(self, batch, batch_idx):
         x_image, x_tab, mask = batch
-        n_mc = getattr(self, "_mc_n", 1)
+        n_mc = getattr(self, "n_mc", 1)
 
+        print("==============",n_mc,"======================")
         if n_mc <= 1:
             # standard single pass
             out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
