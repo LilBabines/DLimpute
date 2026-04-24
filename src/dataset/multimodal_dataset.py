@@ -2,327 +2,278 @@ import lightning as L
 import torch
 import pandas as pd
 import os
-from tqdm.auto import tqdm
-import ast
 import random
+from tqdm.auto import tqdm
 from torch.utils.data import DataLoader, Dataset
-from src.dataset.tabular_dataset import load_tabular_data
+from torchvision.transforms import Compose, Resize, ToTensor
+from PIL import Image
 
-def parse_list(x):
-        
-    if pd.isna(x):
-        return []
-    return x.split('@')
-    
+from src.dataset.utils import (
+    load_tabular_data,
+    load_features,
+    copy_paste_masks,
+    augment_mask,
+    cache_images,
+    load_taxa,
+    parse_list,
+    TRANSFORM,
+)
+
+
+# ---------------------------------------------------------------------------
+#  Helpers for multi-image datasets
+# ---------------------------------------------------------------------------
+
+def _build_image_index(data_frame):
+    """Build a deduplicated image index from the 'img_files' column.
+
+    Returns:
+        unique_img_files: list of unique file paths
+        dataset_img_idx: list[list[int]] – per-row indices into unique_img_files
+    """
+    path_to_id: dict[str, int] = {}
+    unique_img_files: list[str] = []
+    dataset_img_idx: list[list[int]] = []
+
+    for s in data_frame["img_files"].tolist():
+        list_img = parse_list(s)
+        img_idx = []
+        for p in list_img:
+            if p not in path_to_id:
+                path_to_id[p] = len(unique_img_files)
+                unique_img_files.append(p)
+            img_idx.append(path_to_id[p])
+        dataset_img_idx.append(img_idx)
+
+    return unique_img_files, dataset_img_idx
+
+
+def _cache_images_by_paths(unique_img_files, dir_image_path):
+    """Cache a list of unique image paths into a (N, 3, 256, 256) tensor."""
+    cached = torch.zeros(len(unique_img_files), 3, 256, 256)
+    print("Caching images into memory...")
+    for idx, img_name in enumerate(tqdm(unique_img_files)):
+        ext = os.path.splitext(img_name)[1].lower()
+        img_path = os.path.join(dir_image_path, img_name)
+
+        if ext == ".pt":
+            image = TRANSFORM(torch.load(img_path, weights_only=True))
+        else:
+            image = TRANSFORM(ToTensor()(Image.open(img_path).convert("RGB")))
+
+        cached[idx] = image
+    print("Caching completed.")
+    return cached
+
+
+# ---------------------------------------------------------------------------
+#  Multi-image datasets
+# ---------------------------------------------------------------------------
+from torchvision.transforms import Compose, Resize, ToTensor
+from PIL import Image
+
+from src.dataset.utils import (
+    load_tabular_data,
+    load_features,
+    copy_paste_masks,
+    augment_mask,
+    cache_images,
+    load_taxa,
+    parse_list,
+    TRANSFORM,
+)
+
+
+# ---------------------------------------------------------------------------
+#  Helpers for multi-image datasets
+# ---------------------------------------------------------------------------
+
+def _build_image_index(data_frame):
+    """Build a deduplicated image index from the 'img_files' column.
+
+    Returns:
+        unique_img_files: list of unique file paths
+        dataset_img_idx: list[list[int]] – per-row indices into unique_img_files
+    """
+    path_to_id: dict[str, int] = {}
+    unique_img_files: list[str] = []
+    dataset_img_idx: list[list[int]] = []
+
+    for s in data_frame["img_files"].tolist():
+        list_img = parse_list(s)
+        img_idx = []
+        for p in list_img:
+            if p not in path_to_id:
+                path_to_id[p] = len(unique_img_files)
+                unique_img_files.append(p)
+            img_idx.append(path_to_id[p])
+        dataset_img_idx.append(img_idx)
+
+    return unique_img_files, dataset_img_idx
+
+
+def _cache_images_by_paths(unique_img_files, dir_image_path):
+    """Cache a list of unique image paths into a (N, 3, 256, 256) tensor."""
+    cached = torch.zeros(len(unique_img_files), 3, 256, 256)
+    print("Caching images into memory...")
+    for idx, img_name in enumerate(tqdm(unique_img_files)):
+        ext = os.path.splitext(img_name)[1].lower()
+        img_path = os.path.join(dir_image_path, img_name)
+
+        if ext == ".pt":
+            image = TRANSFORM(torch.load(img_path, weights_only=True))
+        else:
+            image = TRANSFORM(ToTensor()(Image.open(img_path).convert("RGB")))
+
+        cached[idx] = image
+    print("Caching completed.")
+    return cached
+
+
+# ---------------------------------------------------------------------------
+#  Multi-image datasets
+# ---------------------------------------------------------------------------
 
 class MultiImage_Tabular_Dataset(Dataset):
-
-    def __init__(self, data_frame, dir_image_path, n_features=46, aug=None, stage='train', cpm_aug: float = 1, seed = 6):
-
+    def __init__(
+        self, data_frame, dir_image_path, n_features=46,
+        aug=None, stage="train", cpm_aug: float = 1.0, seed=6,
+    ):
         self.data_frame = data_frame
-        features = data_frame.iloc[:, :n_features].values
-        self.features = torch.tensor(features, dtype=torch.float32)
-        self.mask = torch.isnan(self.features)
-        self.cpm_aug = cpm_aug
+        self.features, self.mask, self.valid_mask = load_features(data_frame, n_features)
 
-        if self.cpm_aug > 0.0:
-            self.cpm = self.copy_mask()
-        
-        self.dir_image_path = dir_image_path
-        dirname_image = os.path.dirname(self.dir_image_path)
+        self.cpm_aug = cpm_aug
+        self.cpm = copy_paste_masks(self.features) if cpm_aug > 0.0 else None
 
         self.base_seed = seed
 
-        path_to_id = {}
-        unique_img_files = []
-        self.dataset_img_idx = []
-        for s in self.data_frame['img_files'].tolist() :
-            list_img = parse_list(s)
-            img_idx = []
-            
-            for p in list_img:
-                if p not in path_to_id:
-                    path_to_id[p]= len(unique_img_files)
-                    unique_img_files.append(p)
-                
-                img_idx.append(path_to_id[p])
-            self.dataset_img_idx.append(img_idx)
-
-        # Cache images into memory
-        print("Caching images into memory...")
-
-        self.cached_images = torch.zeros(len(unique_img_files), 3, 256, 256)
-        for idx,f in enumerate(unique_img_files):
-            img_path = os.path.join(self.dir_image_path, f.replace('.png', '.pt'))
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
+        unique_img_files, self.dataset_img_idx = _build_image_index(data_frame)
+        self.cached_images = _cache_images_by_paths(unique_img_files, dir_image_path)
 
         self.aug = aug
+        self.order_idx, self.family_idx, self.genus_idx = load_taxa(data_frame)
 
-        order_idx = data_frame["order_idx"].values
-        family_idx = data_frame["family_idx"].values
-        genus_idx = data_frame["genus_idx"].values
-        self.order_idx = torch.tensor(order_idx, dtype=torch.long)
-        self.family_idx = torch.tensor(family_idx, dtype=torch.long)
-        self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
-    
     def set_seed(self, seed: int):
         self.base_seed = seed
-        
-
-    def copy_mask(self):
-        return torch.unique(torch.isnan(self.features), dim=0)
-    
-    # def save_mask_choose(self, filepath: str):
-    #     torch.save({"mask_special": self.mask_choose, "mask_nan": self.mask_nan, "features_save": self.features_save}, filepath)
 
     def __len__(self) -> int:
         return len(self.data_frame)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Returns:
-            tabular_feature: (num_features,) float32
-            image: (3, H, W) float32
-            mask_special: (num_features,) bool   -> for embedding replacement (missing OR aug)
-            mask: (num_features,) bool           -> attention mask (true missing only)
-            target_classification: (3,) long     -> order, family, genus
-        """
-        feature = self.features[idx]  
-        mask = self.mask[idx] 
+    def __getitem__(self, idx: int):
+        feature = self.features[idx]
+        mask = self.mask[idx]
 
-
-        # g = torch.Generator()
-        # g.manual_seed(self.base_seed + idx)
-
-        random_aug = torch.rand(1).item() # , generator=g
-        if random_aug < self.cpm_aug:
-            # sample a "copy-paste" missingness pattern
-            mask_aug = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()] #, generator=g
+        r = torch.rand(1).item()
+        if self.cpm is not None and r < self.cpm_aug:
+            mask_aug = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()]
             mask_special = mask | mask_aug
         else:
-            # still want missing values to be represented by mask token
-            mask_special = mask.clone()                   # only true missing
-       
-        # self.mask_choose[idx] = mask_special
-        # self.mask_nan[idx] = mask
-        # self.featuresrandom_save[idx] = feature
+            mask_special = mask.clone()
 
-        img_idx = self.dataset_img_idx[idx]
-        
-        id_img = random.choice(img_idx)
-        
+        id_img = random.choice(self.dataset_img_idx[idx])
         image = self.cached_images[id_img].clone()
-        image = self.aug(image)
-    
-        return  image, feature, mask_special, mask, self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx]
+        if self.aug is not None:
+            image = self.aug(image)
+
+        return (
+            image, feature, mask_special, mask,
+            self.order_idx[idx], self.family_idx[idx], self.genus_idx[idx],
+        )
 
 
 class PredictMultiImage_Tabular_Dataset(Dataset):
-
     def __init__(self, data_frame, dir_image_path, n_features=46, aug=None):
-
         self.data_frame = data_frame
-        features = data_frame.iloc[:, :n_features].values
-        self.features = torch.tensor(features, dtype=torch.float32)
-        self.mask= torch.isnan(self.features)
+        self.features, self.mask, _ = load_features(data_frame, n_features)
 
-        self.dir_image_path = dir_image_path
-        dirname_image = os.path.dirname(self.dir_image_path)
-
-
-        path_to_id = {}
-        unique_img_files = []
-        self.dataset_img_idx = []
-        for s in self.data_frame['img_files'].tolist() :
-            list_img = parse_list(s)
-            img_idx = []
-            
-            for p in list_img:
-                if p not in path_to_id:
-                    path_to_id[p]= len(unique_img_files)
-                    unique_img_files.append(p)
-                
-                img_idx.append(path_to_id[p])
-            self.dataset_img_idx.append(img_idx)
-        
-     
-
-        # Cache images into memory
-        print("Caching images into memory...")
-
-        self.cached_images = torch.zeros(len(unique_img_files), 3, 256, 256)
-        for idx,f in enumerate(unique_img_files):
-            img_path = os.path.join(self.dir_image_path, f.replace('.png', '.pt'))
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
-
+        unique_img_files, self.dataset_img_idx = _build_image_index(data_frame)
+        self.cached_images = _cache_images_by_paths(unique_img_files, dir_image_path)
         self.aug = aug
 
     def __len__(self) -> int:
         return len(self.data_frame)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Returns:
-            tabular_feature: (num_features,) float32
-            image: (3, H, W) float32
-            mask_special: (num_features,) bool   -> for embedding replacement (missing OR aug)
-            mask: (num_features,) bool           -> attention mask (true missing only)
-            target_classification: (3,) long     -> order, family, genus
-        """
-        feature = self.features[idx]  
-        mask = self.mask[idx]  
-
-        img_idx = self.dataset_img_idx[idx]
-        
-        id_img = random.choice(img_idx)
-        
+    def __getitem__(self, idx: int):
+        id_img = random.choice(self.dataset_img_idx[idx])
         image = self.cached_images[id_img].clone()
-        image = self.aug(image)
-    
-        return  image, feature,  mask
+        if self.aug is not None:
+            image = self.aug(image)
+        return image, self.features[idx], self.mask[idx]
 
 
+# ---------------------------------------------------------------------------
+#  Single-image + tabular datasets
+# ---------------------------------------------------------------------------
 
 class NoTaxa_ImageTabularDataset(Dataset):
-    def __init__(self, data_frame, dir_image_path, n_features=46, aug=None, stage='train',unif_aug_p:float =0.5, unif_aug_ratio:float=0.2, cpm_aug: float = 0.5, seed = 6):
-        
+    def __init__(
+        self, data_frame, dir_image_path, n_features=46, aug=None, stage="train",
+        unif_aug_p: float = 0.5, unif_aug_ratio: float = 0.2,
+        cpm_aug: float = 0.5, seed=6,
+    ):
         self.data_frame = data_frame
-        self.data_frame
-        features = data_frame.iloc[:, :n_features].values
-
-        self.features = torch.tensor(features, dtype=torch.float32)
-        self.mask = torch.isnan(self.features)
-        self.valid_mask = ~self.mask
-        self.valid_mask_idx = self.valid_mask.nonzero()
+        self.features, self.mask, self.valid_mask = load_features(data_frame, n_features)
 
         self.cpm_aug = cpm_aug
         self.unif_aug_p = unif_aug_p
         self.unif_aug_ratio = unif_aug_ratio
+        self.cpm = copy_paste_masks(self.features) if cpm_aug > 0.0 else None
 
-        if self.cpm_aug > 0.0:
-            self.cpm = self.copy_mask()
-
-        self.dir_image_path = dir_image_path
-
-        self.base_seed = seed
-    
-        self.cached_images = torch.zeros(len(data_frame), 3, 256, 256)
-
-        for idx in tqdm(range(len(data_frame))):
-            img_name = data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-            img_path = os.path.join(self.dir_image_path, img_name)
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
-        print("Caching completed.")
-
+        self.cached_images = cache_images(data_frame, dir_image_path)
         self.aug = aug
-
-    def copy_mask(self):
-        return torch.unique(torch.isnan(self.features), dim=0)
 
     def __len__(self) -> int:
         return len(self.data_frame)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Returns:
-            tabular_feature: (num_features,) float32
-            image: (3, H, W) float32
-            mask_special: (num_features,) bool   -> for embedding replacement (missing OR aug)
-            mask: (num_features,) bool           -> attention mask (true missing only)
-            target_classification: (3,) long     -> order, family, genus
-        """
-        feature = self.features[idx]  
+    def __getitem__(self, idx: int):
+        feature = self.features[idx]
         mask = self.mask[idx]
+        mask_special = augment_mask(
+            mask, self.valid_mask[idx], self.cpm,
+            self.cpm_aug, self.unif_aug_p, self.unif_aug_ratio,
+        )
 
-        random_aug = torch.rand(1).item()
-        if random_aug < self.cpm_aug:
-            # sample a "copy-paste" missingness pattern
-            mask_aug = self.cpm[torch.randint(0, self.cpm.size(0), (1,)).item()]
-
-        elif random_aug - self.cpm_aug < self.unif_aug_p:
-            v_idx = self.valid_mask[idx].nonzero(as_tuple=True)[0]
-            n = max(1, round(v_idx.size(0) * self.unif_aug_ratio))
-            chosen = v_idx[torch.randperm(v_idx.size(0))[:n]]
-            mask_aug = torch.zeros_like(mask).scatter_(0, chosen, 1.0)
-
-        else:
-            # still want missing values to be represented by mask token
-            mask_aug = torch.zeros_like(mask)
-
-        mask_special = mask | mask_aug
-       
         image = self.cached_images[idx].clone()
         if self.aug is not None:
             image = self.aug(image)
 
-        return  image, feature, mask_special, mask
+        return image, feature, mask_special, mask
 
 
 class WithTaxa_ImageTabularDataset(NoTaxa_ImageTabularDataset):
-    def __init__(self,**kwargs):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.order_idx, self.family_idx, self.genus_idx = load_taxa(self.data_frame)
 
-        order_idx = self.data_frame["order_idx"].values
-        family_idx = self.data_frame["family_idx"].values
-        genus_idx = self.data_frame["genus_idx"].values
-
-        self.order_idx = torch.tensor(order_idx, dtype=torch.long)
-        self.family_idx = torch.tensor(family_idx, dtype=torch.long)
-        self.genus_idx = torch.tensor(genus_idx, dtype=torch.long)
-        
-
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        
-        return  (*super.__getitem__(), self.order_idx[idx],  self.family_idx[idx], self.genus_idx[idx])
+    def __getitem__(self, idx: int):
+        return (
+            *super().__getitem__(idx),
+            self.order_idx[idx],
+            self.family_idx[idx],
+            self.genus_idx[idx],
+        )
 
 
 class PredictImageTabularDataset(Dataset):
     def __init__(self, data_frame, dir_image_path, n_features=46, aug=None):
-
         self.data_frame = data_frame
-        features = data_frame.iloc[:, :n_features].values
-        self.features = torch.tensor(features, dtype=torch.float32)
-        self.mask= torch.isnan(self.features)
-        
-        
-        self.dir_image_path = dir_image_path
-        dirname_image = os.path.dirname(self.dir_image_path)
-
-
-        
-        self.cached_images = torch.zeros(len(data_frame), 3, 256, 256)
-
-        for idx in tqdm(range(len(self.data_frame))):
-            img_name = self.data_frame.iloc[idx]["image_name"].replace('.png', '.pt')
-            img_path = os.path.join(self.dir_image_path, img_name)
-            image = torch.load(img_path)
-            self.cached_images[idx, ...] = image
-        print("Caching completed.")
+        self.features, self.mask, _ = load_features(data_frame, n_features)
+        self.cached_images = cache_images(data_frame, dir_image_path)
         self.aug = aug
 
     def __len__(self) -> int:
         return self.features.size(0)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Returns:
-            image: (3, H, W) float32
-            tabular_feature: (num_features,) float32
-            mask: (num_features,) bool           -> attention mask (true missing only)
-            
-        """
-        feature = self.features[idx]  
-        mask = self.mask[idx]
-
+    def __getitem__(self, idx: int):
         image = self.cached_images[idx].clone()
         if self.aug is not None:
             image = self.aug(image)
+        return image, self.features[idx], self.mask[idx]
 
-        return  image, feature, mask
 
-
+# ---------------------------------------------------------------------------
+#  DataModule
+# ---------------------------------------------------------------------------
 
 class ImageTabularDatamodule(L.LightningDataModule):
     def __init__(
@@ -334,15 +285,14 @@ class ImageTabularDatamodule(L.LightningDataModule):
         cpm_aug: float = 0.5,
         unif_aug_p: float = 0.5,
         unif_aug_ratio: float = 0.2,
-        aug_img_train = None,
-        aug_img_val = None,
+        aug_img_train=None,
+        aug_img_val=None,
         n_features: int = 46,
-        multi_img_per_line = False,
-        with_taxonomy = True,
-        with_trait = None #TODO fix it on every class......
+        multi_img_per_line: bool = False,
+        with_taxonomy: bool = True,
+        with_trait: bool = None #TODO fix it on every class......
     ):
         super().__init__()
-        # self.save_hyperparameters()
         self.data_frame_path = data_frame_path
         self.dir_image_path = dir_image_path
         self.aug_img_train = aug_img_train
@@ -356,29 +306,32 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.multi_img_per_line = multi_img_per_line
         self.with_taxonomy = with_taxonomy
 
-
     def setup(self, stage: str | None = None):
         common = dict(dir_image_path=self.dir_image_path, n_features=self.n_features)
 
-        if self.with_taxonomy :
-
+        if self.with_taxonomy:
             DatasetCls = MultiImage_Tabular_Dataset if self.multi_img_per_line else WithTaxa_ImageTabularDataset
-            train_val_common = dict(**common, cpm_aug=self.cpm_aug,)
-        
-        else: 
+            train_val_kw = dict(**common, cpm_aug=self.cpm_aug)
+        else:
             DatasetCls = NoTaxa_ImageTabularDataset
-            train_val_common = dict(**common, cpm_aug=self.cpm_aug,unif_aug_p=self.unif_aug_p, unif_aug_ratio=self.unif_aug_ratio)
-        
-        PredictCls = PredictMultiImage_Tabular_Dataset if self.multi_img_per_line else PredictImageTabularDataset
+            train_val_kw = dict(
+                **common, cpm_aug=self.cpm_aug,
+                unif_aug_p=self.unif_aug_p, unif_aug_ratio=self.unif_aug_ratio,
+            )
 
+        PredictCls = PredictMultiImage_Tabular_Dataset if self.multi_img_per_line else PredictImageTabularDataset
 
         if stage in ("fit", "validate"):
             if stage == "fit":
                 df_train, df_val = load_tabular_data(self.data_frame_path)
-                self.train_dataset = DatasetCls(df_train, **train_val_common, stage="train", aug=self.aug_img_train)
+                self.train_dataset = DatasetCls(
+                    df_train, **train_val_kw, stage="train", aug=self.aug_img_train,
+                )
             else:
                 _, df_val = load_tabular_data(self.data_frame_path)
-            self.val_dataset = DatasetCls(df_val, **train_val_common, stage="val", aug=self.aug_img_val)
+            self.val_dataset = DatasetCls(
+                df_val, **train_val_kw, stage="val", aug=self.aug_img_val,
+            )
 
         elif stage == "predict":
             df = pd.read_csv(self.data_frame_path)
@@ -386,32 +339,19 @@ class ImageTabularDatamodule(L.LightningDataModule):
 
     def train_dataloader(self):
         return DataLoader(
-            self.train_dataset,
-            batch_size=self.batch_size,
-            shuffle=True,
-            num_workers=self.num_workers,
-            persistent_workers=True,
-            drop_last=True,
-           # pin_memory=True,
+            self.train_dataset, batch_size=self.batch_size,
+            shuffle=True, num_workers=self.num_workers,
+            persistent_workers=True, drop_last=True,
         )
 
     def val_dataloader(self):
         return DataLoader(
-            self.val_dataset,
-            batch_size=self.batch_size,
-            shuffle=False,
-            num_workers=self.num_workers,
-            persistent_workers=True,   
+            self.val_dataset, batch_size=self.batch_size,
+            shuffle=False, num_workers=self.num_workers, persistent_workers=True,
         )
-    
+
     def predict_dataloader(self):
         return DataLoader(
-            self.predict_dataset,
-            batch_size=self.batch_size,
-            shuffle=False,
-            num_workers=self.num_workers,
-            persistent_workers=True,   
+            self.predict_dataset, batch_size=self.batch_size,
+            shuffle=False, num_workers=self.num_workers, persistent_workers=True,
         )
-    
-
-

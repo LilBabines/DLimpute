@@ -2,8 +2,8 @@
 
 data:
   dataset:
-    data_frame_path: "datasets/larve/benchmark_full_ALWAYS_IMAGE.csv"
-    dir_image_path: "datasets/larve/img_pt"
+    data_frame_path: datasets/larve/new_name_image_always_with_trait_perfect.csv
+    dir_image_path: datasets/larve/image_pt
     cpm_aug: 1
     batch_size: 256
     num_workers: 8
@@ -23,11 +23,11 @@ data:
 
 model:
   tabular:
-    ckpt_path:
+    ckpt_path: #runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
   image : 
-    ckpt_path:
+    ckpt_path: #runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
   multimodal: 
-    ckpt_path:
+    ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
     hprams:
       lr: 0.00001
       weight_decay: 1.0e-05

@@ -40,8 +40,6 @@ def compare_impute(original_data, imputed_data, na_mask, categorical_cols=None, 
     # Evaluate categorical columns
     for col in categorical_cols:
         if col in original_data.columns and na_mask[col].any():
-
-            print(col)
             oe = OrdinalEncoder()
             
             original_data.loc[:, col] = oe.fit_transform(original_data[[col]]).ravel()

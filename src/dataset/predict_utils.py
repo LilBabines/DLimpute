@@ -1,6 +1,6 @@
 import torch
 import pandas as pd
-from typing import  Optional
+from typing import Optional
 from torch.utils.data import DataLoader, Dataset
 import lightning as L
 import os
@@ -36,6 +36,7 @@ def reconstruct(features, con_pred, cat_pred_list, mask, num_cat, num_con):
 
     return imputed
 
+
 def reconstruct_raw(con_pred, cat_pred_list, mask, num_cat, num_con):
     """
     Return raw predictions (no argmax for cat) as a single (B, T) tensor.
@@ -50,15 +51,13 @@ def reconstruct_raw(con_pred, cat_pred_list, mask, num_cat, num_con):
     preds = torch.full((B, T), float("nan"), device=con_pred.device)
     confs = torch.full((B, T), float("nan"), device=con_pred.device)
 
-    # continuous: value = prediction, confidence will come from variance across MC runs
     con_flat = con_pred.squeeze(-1)
     for j in range(num_con):
         idx = mask_con[:, j]
         if idx.any():
             preds[idx, num_cat + j] = con_flat[idx, j]
-            confs[idx, num_cat + j] = 1.0  # placeholder, real conf from MC variance
+            confs[idx, num_cat + j] = 1.0
 
-    # categorical: value = argmax, confidence = max softmax prob
     for j, logits in enumerate(cat_pred_list):
         idx = mask_cat[:, j]
         if idx.any():
@@ -68,6 +67,91 @@ def reconstruct_raw(con_pred, cat_pred_list, mask, num_cat, num_con):
             confs[idx, j] = max_prob
 
     return preds, confs
+
+
+def mc_aggregate(mc_preds: torch.Tensor, nan_mask: torch.Tensor, num_cat: int, num_con: int):
+    """Aggregate multiple MC dropout passes into a single prediction + confidence.
+
+    Args:
+        mc_preds: (N_mc, B, T) stacked raw predictions from reconstruct_raw
+        nan_mask: (B, T) boolean mask of originally missing values
+        num_cat:  number of categorical columns (first num_cat cols)
+        num_con:  number of continuous columns
+
+    Returns:
+        result:     (B, T) aggregated predictions (NaN where not missing)
+        confidence: (B, T) confidence scores
+                    - continuous: std across MC passes (lower = more confident)
+                    - categorical: agreement ratio (higher = more confident)
+    """
+    B, T = nan_mask.shape
+    device = mc_preds.device
+    result = torch.full((B, T), float("nan"), device=device)
+    confidence = torch.full((B, T), float("nan"), device=device)
+
+    # continuous: mean prediction, std as uncertainty
+    for j in range(num_con):
+        col = num_cat + j
+        idx = nan_mask[:, col]
+        if idx.any():
+            vals = mc_preds[:, idx, col]  # (N_mc, n_missing)
+            result[idx, col] = vals.mean(dim=0)
+            confidence[idx, col] = vals.std(dim=0)
+
+    # categorical: majority vote, agreement ratio as confidence
+    for j in range(num_cat):
+        idx = nan_mask[:, j]
+        if idx.any():
+            votes = mc_preds[:, idx, j]  # (N_mc, n_missing)
+            mode_val = votes.mode(dim=0).values
+            agreement = (votes == mode_val.unsqueeze(0)).float().mean(dim=0)
+            result[idx, j] = mode_val
+            confidence[idx, j] = agreement
+
+    return result, confidence
+
+
+def predict_with_mc(
+    forward_fn,
+    features: torch.Tensor,
+    nan_mask: torch.Tensor,
+    num_cat: int,
+    num_con: int,
+    n_mc: int = 1,
+):
+    """Run prediction with optional MC dropout.
+
+    Args:
+        forward_fn: callable that returns a dict with 'con_mask_pred' and 'cat_mask_pred'
+        features:   (B, T) input features
+        nan_mask:   (B, T) boolean mask of NaN positions
+        num_cat:    number of categorical columns
+        num_con:    number of continuous columns
+        n_mc:       number of MC passes (1 = deterministic)
+
+    Returns:
+        If n_mc <= 1: (B, T) reconstructed features
+        If n_mc > 1:  ((B, T) result, (B, T) confidence)
+    """
+    if n_mc <= 1:
+        out = forward_fn()
+        return reconstruct(
+            features, out["con_mask_pred"], out["cat_mask_pred"],
+            nan_mask, num_cat, num_con,
+        )
+
+    mc_preds = []
+    for _ in range(n_mc):
+        out = forward_fn()
+        preds, _ = reconstruct_raw(
+            out["con_mask_pred"], out["cat_mask_pred"],
+            nan_mask, num_cat, num_con,
+        )
+        mc_preds.append(preds)
+
+    mc_preds = torch.stack(mc_preds)
+    return mc_aggregate(mc_preds, nan_mask, num_cat, num_con)
+
 
 def impute_dataframe(
     datamodule: L.LightningDataModule,
@@ -79,19 +163,7 @@ def impute_dataframe(
 ) -> pd.DataFrame:
     """
     Impute missing values using Trainer.predict().
-
-    Args:
-        datamodule:        LightningDataModule with predict_dataset
-        model:             LightningModule with predict_step
-        trainer:           Lightning Trainer
-        n_mc:              number of MC Dropout passes (1 = no MC, deterministic)
-        con_max_std:       if set, reject continuous imputations with std > this threshold
-        cat_min_agreement: if set, reject categorical imputations with agreement < this (e.g. 0.6)
-
-    Returns:
-        df_out: DataFrame with imputed values (rejected imputations stay NaN)
     """
-    # configure MC dropout
     model.n_mc = n_mc
     if n_mc > 1:
         model.eval()
@@ -144,7 +216,6 @@ def impute_dataframe(
     remaining = df_out[feature_cols].isna().sum().sum()
     print(f"Filled {n_filled} values. Rejected {n_rejected}. Remaining NaN: {remaining}")
 
-    # save confidence map if MC was used
     if confidence is not None:
         df_conf = pd.DataFrame(confidence, columns=feature_cols, index=dataframe.index)
         df_out.attrs["confidence"] = df_conf
