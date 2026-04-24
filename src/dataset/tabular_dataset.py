@@ -43,8 +43,8 @@ class NoTaxa_TabularDataset(Dataset):
 
 
 class WithTaxa_TabularDataset(NoTaxa_TabularDataset):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *args,**kwargs):
+        super().__init__(*args,**kwargs)
         self.order_idx, self.family_idx, self.genus_idx = load_taxa(
             self.data_frame, fill_genus=True
         )

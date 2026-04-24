@@ -1,10 +1,10 @@
 hydra:
   run:
-    dir: runs/benchmark_noemie/${run.name}
+    dir: runs/test_tamerelamouette/${run.name}
 
 run:
   training_name: ${hydra:run.dir}  # pointe vers le même dossier
-  name: ${now:%H-%M-%S}
+  name: image
 
 defaults:
   - modality: ???

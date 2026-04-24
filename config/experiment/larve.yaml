@@ -2,10 +2,10 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/new_name_image_always_with_trait_perfect.csv
-    dir_image_path: datasets/larve/image_pt
+    data_frame_path: datasets\larve\block_masking\benchmark_full_2_with_image.csv
+    dir_image_path: datasets/larve/img_pt
     cpm_aug: 1
-    batch_size: 256
+    batch_size: 124
     num_workers: 8
     multi_img_per_line: True
     with_trait: True
