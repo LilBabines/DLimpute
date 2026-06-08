@@ -9,6 +9,7 @@ data :
     batch_size: 124
     num_workers: 8
     #multi_img_per_line: False
+    with_taxonomy: True
   
   field_lengths_tabular: []
     

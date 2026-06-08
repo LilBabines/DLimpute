@@ -241,8 +241,8 @@ class NoTaxa_ImageTabularDataset(Dataset):
 
 
 class WithTaxa_ImageTabularDataset(NoTaxa_ImageTabularDataset):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *args,**kwargs):
+        super().__init__(*args,**kwargs)
         self.order_idx, self.family_idx, self.genus_idx = load_taxa(self.data_frame)
 
     def __getitem__(self, idx: int):
