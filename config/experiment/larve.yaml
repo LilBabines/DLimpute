@@ -2,8 +2,8 @@
 
 data:
   dataset:
-    data_frame_path: datasets\larve\block_masking\benchmark_full_2_with_image.csv
-    dir_image_path: datasets/larve/img_pt
+    data_frame_path: datasets/larve/block_masking/benchmark_full_2_with_image.csv
+    dir_image_path: datasets/larve/strategies/img_pt
     cpm_aug: 1
     batch_size: 124
     num_workers: 8

@@ -11,7 +11,6 @@ import numpy as np
 def enable_mc_dropout(model: torch.nn.Module):
     """Set all Dropout layers to train mode (active), keep everything else in eval."""
 
-    print(model.modules())
     for m in model.modules():
         if isinstance(m, torch.nn.Dropout):
             
