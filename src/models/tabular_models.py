@@ -4,23 +4,20 @@
 * Based on TIP by Siyi Du, 2024, https://github.com/siyi-wind/TIP
 '''
 from typing import Dict, Optional, Tuple, List
+from collections import OrderedDict
 from timm.layers.weight_init import trunc_normal_
-
-from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau
 
 import torch
 import torch.nn as nn
 import lightning as L
 import torchmetrics
 
-from src.models.utils import MLP, Block
+from src.models.utils import MLP, Block, TargetHeadsMixin
 from src.dataset.predict_utils import predict_with_mc, enable_mc_dropout
 
 
 class TabularTransformerEncoder(nn.Module):
-    '''
-    Tabular Transformer Encoder based on BERT
-    '''
+    '''Tabular Transformer Encoder based on BERT'''
 
     def __init__(self, field_lengths_tabular: List[int], tabular_embedding_dim=512, embedding_dropout=0.0, drop_rate=0.0, n_transformer_blocks=4) -> None:
         super(TabularTransformerEncoder, self).__init__()
@@ -44,15 +41,12 @@ class TabularTransformerEncoder(nn.Module):
         self.n_transformer_blocks = n_transformer_blocks
         self.checkpoint = None
 
-        # categorical embedding
         cat_offsets = torch.tensor([0] + self.cat_lengths_tabular[:-1]).cumsum(0)
         self.register_buffer('cat_offsets', cat_offsets, persistent=False)
         self.cat_embedding = nn.Embedding(self.num_unique_cat, self.tabular_embedding_dim)
 
-        # continuous embedding
         self.con_proj = nn.Linear(1, self.tabular_embedding_dim)
 
-        # class token
         self.cls_token = nn.Parameter(torch.zeros(1, 1, self.tabular_embedding_dim))
         self.mask_special_token = nn.Parameter(torch.zeros(1, 1, self.tabular_embedding_dim))
         pos_ids = torch.arange(self.num_con + self.num_cat + 1).expand(1, -1)
@@ -62,7 +56,6 @@ class TabularTransformerEncoder(nn.Module):
         self.norm = nn.LayerNorm(self.tabular_embedding_dim)
         self.dropout = nn.Dropout(self.embedding_dropout) if self.embedding_dropout > 0. else nn.Identity()
 
-        # transformer
         self.transformer_blocks = nn.ModuleList([
             Block(dim=self.tabular_embedding_dim, drop=self.drop_rate, is_cross_attention=False)
             for _ in range(self.n_transformer_blocks)
@@ -162,9 +155,7 @@ class TabularMaskPredictorHead(nn.Module):
 
     def __init__(self, field_lengths_tabular: List[int], input_embedding_dim: int = 512) -> None:
         super(TabularMaskPredictorHead, self).__init__()
-
         self.tabular_embedding_dim = input_embedding_dim
-
         self.field_lengths_tabular = field_lengths_tabular
         self.cat_lengths_tabular = []
         self.con_lengths_tabular = []
@@ -180,9 +171,7 @@ class TabularMaskPredictorHead(nn.Module):
         self.num_con = len(self.con_lengths_tabular)
         self.num_cat = len(self.cat_lengths_tabular)
         self.num_unique_cat = sum(self.cat_lengths_tabular)
-
         self.con_regressor = nn.Linear(self.tabular_embedding_dim, 1, bias=True)
-
         self.apply(self._init_weights)
 
     def _init_weights(self, m):
@@ -202,11 +191,19 @@ class TabularMaskPredictorHead(nn.Module):
         return con_x, cat_x
 
 
-class NoTaxaTabularModule(L.LightningModule):
-    def __init__(self, field_lengths_tabular: List[int], lr: float = 1e-5, tabular_embedding_dim: int = 512,
-                 embedding_dropout: float = 0.1, drop_rate: float = 0.1, n_transformer_blocks=4,
-                 ) -> None:
+class TabularModule(TargetHeadsMixin, L.LightningModule):
+    """Tabular module: masked-cell imputation + (optional) classification targets.
 
+    ``target_info`` (OrderedDict {y_name: n_classes}, e.g. datamodule.target_info)
+    drives the classification heads. None/empty -> imputation only (the old
+    NoTaxa behaviour). ``target_weights`` optionally re-weights a target.
+    """
+
+    def __init__(self, field_lengths_tabular: List[int], target_info=None,
+                 target_weights: Optional[dict] = None,
+                 lr: float = 1e-5, tabular_embedding_dim: int = 512,
+                 embedding_dropout: float = 0.1, drop_rate: float = 0.1,
+                 n_transformer_blocks=4) -> None:
         super().__init__()
         self.save_hyperparameters()
 
@@ -216,7 +213,6 @@ class NoTaxaTabularModule(L.LightningModule):
             embedding_dropout=embedding_dropout, drop_rate=drop_rate,
             n_transformer_blocks=n_transformer_blocks,
         )
-
         self.num_con = self.encoder.num_con
         self.num_cat = self.encoder.num_cat
         self.num_unique_cat = self.encoder.num_unique_cat
@@ -224,48 +220,44 @@ class NoTaxaTabularModule(L.LightningModule):
         self.maskPredictor = TabularMaskPredictorHead(field_lengths_tabular=field_lengths_tabular)
 
         self.n_mc = 20
-
         self.reg_loss_fn = nn.MSELoss()
         self.cls_loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
+
+        # target-agnostic heads (empty if no target_info)
+        self.target_weights = target_weights or {}
+        self.build_target_heads(tabular_embedding_dim, target_info)
 
         self.stage_metrics = nn.ModuleDict({
             "tr": self._make_metrics(field_lengths_tabular),
             "va": self._make_metrics(field_lengths_tabular),
         })
-
-        self._reg_buf = {
-            "tr": {"preds": [], "targs": []},
-            "va": {"preds": [], "targs": []},
-        }
+        self._reg_buf = {"tr": {"preds": [], "targs": []}, "va": {"preds": [], "targs": []}}
 
     def _make_metrics(self, field_lengths_tabular):
-        metrics = nn.ModuleDict({
-            "mask_mse": torchmetrics.MeanSquaredError(),
-        })
-
+        metrics = nn.ModuleDict({"mask_mse": torchmetrics.MeanSquaredError()})
         if self.num_cat > 0:
             cat_lengths = [field_lengths_tabular[i] for i in range(self.encoder.num_cat)]
-            cat_acc = nn.ModuleList([
+            metrics["cat_acc"] = nn.ModuleList([
                 torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
                 for card in cat_lengths
             ])
-            metrics["cat_acc"] = cat_acc
-
+        metrics.update(self.make_target_metrics())          # per-target accuracies
         return metrics
 
     def forward(self, x, mask=None, mask_special=None) -> Dict[str, torch.Tensor]:
         enc_out = self.encoder(x, mask=mask, mask_special=mask_special)
+        z_cls = enc_out[:, 0, :]
         z_token = enc_out[:, 1:, :]
         con_mask_pred, cat_mask_pred = self.maskPredictor(z_token)
-
         return {
             "tokens": enc_out,
             "con_mask_pred": con_mask_pred,
             "cat_mask_pred": cat_mask_pred,
+            "target_logits": self.compute_target_logits(z_cls),
         }
 
     @staticmethod
-    def _safe_r2(preds_1d: torch.Tensor, targets_1d: torch.Tensor) -> torch.Tensor:
+    def _safe_r2(preds_1d, targets_1d):
         n = targets_1d.numel()
         if n < 2:
             return torch.tensor(float("nan"), device=targets_1d.device)
@@ -282,7 +274,6 @@ class NoTaxaTabularModule(L.LightningModule):
         x_target = x_con.unsqueeze(-1)[recon_mask_con]
         x_hat = con_pred[recon_mask_con]
         loss = self.reg_loss_fn(x_hat, x_target)
-
         self._reg_buf[stage[0:2]]["preds"].append(x_hat.detach())
         self._reg_buf[stage[0:2]]["targs"].append(x_target.detach())
         self.stage_metrics[stage[0:2]]["mask_mse"].update(x_hat, x_target)
@@ -292,25 +283,21 @@ class NoTaxaTabularModule(L.LightningModule):
         total_loss = torch.tensor(0.0, device=x_cat.device)
         total_count = 0
         cat_acc_list = self.stage_metrics[stage[0:2]]["cat_acc"]
-
         for j in range(self.num_cat):
             idx = recon_mask_cat[:, j]
-            n = idx.sum().item()
-            if n == 0:
+            if idx.sum().item() == 0:
                 continue
             target = x_cat[idx, j].long()
             pred = cat_pred_list[j][idx]
-            loss_j = self.cls_loss_fn(pred, target)
-            total_loss = total_loss + loss_j
+            total_loss = total_loss + self.cls_loss_fn(pred, target)
             total_count += 1
             cat_acc_list[j].update(pred, target)
-
-        if total_count == 0:
-            return total_loss
-        return total_loss / total_count
+        return total_loss / total_count if total_count else total_loss
 
     def step(self, batch: Tuple[torch.Tensor, ...], stage: str, just_forward=False):
-        x, mask_special, mask = batch
+        # agnostic batch: (x, mask_special, mask, targets) ; targets may be {} or absent
+        x, mask_special, mask = batch[0], batch[1], batch[2]
+        targets = batch[3] if len(batch) > 3 else {}
         out = self(x, mask=mask, mask_special=mask_special)
 
         recon_mask = mask_special & ~mask
@@ -321,26 +308,23 @@ class NoTaxaTabularModule(L.LightningModule):
             return {"out": out, "recon_mask_cat": recon_mask_cat, "recon_mask_con": recon_mask_con}
 
         m = self.stage_metrics[stage[0:2]]
-
         con_loss = self._con_mask_loss(x[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
-        cat_loss = self._cat_mask_loss(x[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage) if self.num_cat > 0 else torch.tensor(0.0, device=x.device)
-        total = con_loss + cat_loss
+        cat_loss = self._cat_mask_loss(x[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage) if self.num_cat > 0 else x.new_zeros(())
+        mask_loss = con_loss + cat_loss
 
-        logs_losses = {
-            f"{stage}/loss_total": total,
-            f"{stage}/loss_con": con_loss,
-            f"{stage}/loss_cat": cat_loss,
-        }
-        logs_metrics = {f"{stage}/mask_mse": m["mask_mse"]}
+        clf_loss, clf_log_losses, clf_log_metrics = self.target_loss(out["target_logits"], targets, m, stage)
+        total = mask_loss + clf_loss
+
+        logs_losses = {f"{stage}/loss_total": total, f"{stage}/loss_mask": mask_loss,
+                       f"{stage}/loss_con": con_loss, f"{stage}/loss_cat": cat_loss, **clf_log_losses}
+        logs_metrics = {f"{stage}/mask_mse": m["mask_mse"], **clf_log_metrics}
         if self.num_cat > 0:
             for j, acc_metric in enumerate(m["cat_acc"]):
                 logs_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
 
-        return {
-            "loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
-            "batch_size": x.size(0), "recon_mask_cat": recon_mask_cat,
-            "recon_mask_con": recon_mask_con, "out": out,
-        }
+        return {"loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
+                "batch_size": x.size(0), "recon_mask_cat": recon_mask_cat,
+                "recon_mask_con": recon_mask_con, "out": out}
 
     def training_step(self, batch, batch_idx):
         out = self.step(batch, "train")
@@ -358,28 +342,22 @@ class NoTaxaTabularModule(L.LightningModule):
         x, mask = batch
         nan_mask = torch.isnan(x)
         n_mc = getattr(self, "n_mc", 1)
-
         if n_mc > 1:
             enable_mc_dropout(self)
 
         def _forward():
             return self(x, mask=mask, mask_special=mask.clone())
 
-        return predict_with_mc(
-            _forward, x, nan_mask,
-            self.num_cat, self.num_con, n_mc,
-        )
+        return predict_with_mc(_forward, x, nan_mask, self.num_cat, self.num_con, n_mc)
 
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]
         if len(buf["targs"]) == 0:
-            r2 = torch.tensor(float("nan"), device=self.device)
-            bs = 1
+            r2, bs = torch.tensor(float("nan"), device=self.device), 1
         else:
             preds = torch.cat(buf["preds"]).flatten()
             targs = torch.cat(buf["targs"]).flatten()
-            r2 = self._safe_r2(preds, targs)
-            bs = targs.size(0)
+            r2, bs = self._safe_r2(preds, targs), targs.size(0)
         self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True, prog_bar=True,
                  sync_dist=(stage == "val"), batch_size=bs)
         buf["preds"].clear()
@@ -392,110 +370,8 @@ class NoTaxaTabularModule(L.LightningModule):
         self._log_r2_and_clear("val")
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
-        return {"optimizer": optimizer}
+        return {"optimizer": torch.optim.Adam(self.parameters(), lr=self.hparams.lr)}
 
 
-class TabularModule(NoTaxaTabularModule):
-    def __init__(self, order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
-                 train_genus=True, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self.save_hyperparameters()
-
-        self.classifier_order = MLP(input_dim=self.hparams.tabular_embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.classifier_family = MLP(input_dim=self.hparams.tabular_embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus = MLP(input_dim=self.hparams.tabular_embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
-
-        self.stage_metrics = nn.ModuleDict({
-            "tr": self._make_metrics(self.hparams.field_lengths_tabular),
-            "va": self._make_metrics(self.hparams.field_lengths_tabular),
-        })
-
-        self._reg_buf = {
-            "tr": {"preds": [], "targs": []},
-            "va": {"preds": [], "targs": []},
-        }
-
-    def _make_metrics(self, field_lengths_tabular):
-        metrics = nn.ModuleDict({
-            "mask_mse": torchmetrics.MeanSquaredError(),
-            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.order_num_classes),
-            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.family_num_classes),
-            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.genus_num_classes),
-        })
-
-        if self.num_cat > 0:
-            cat_lengths = [field_lengths_tabular[i] for i in range(self.encoder.num_cat)]
-            cat_acc = nn.ModuleList([
-                torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
-                for card in cat_lengths
-            ])
-            metrics["cat_acc"] = cat_acc
-
-        return metrics
-
-    def forward(self, x, mask=None, mask_special=None) -> Dict[str, torch.Tensor]:
-        enc_out = self.encoder(x, mask=mask, mask_special=mask_special)
-        z_cls = enc_out[:, 0, :]
-        z_token = enc_out[:, 1:, :]
-        con_mask_pred, cat_mask_pred = self.maskPredictor(z_token)
-
-        return {
-            "tokens": enc_out,
-            "con_mask_pred": con_mask_pred,
-            "cat_mask_pred": cat_mask_pred,
-            "order_logits": self.classifier_order(z_cls),
-            "family_logits": self.classifier_family(z_cls),
-            "genus_logits": self.classifier_genus(z_cls),
-        }
-
-    def _cls_loss(self, logits, targets, metric):
-        loss = self.cls_loss_fn(logits, targets)
-        metric.update(logits, targets)
-        return loss
-
-    def step(self, batch: Tuple[torch.Tensor, ...], stage: str, just_forward=False):
-        x, mask_special, mask, y_order, y_family, y_genus = batch
-        out = self(x, mask=mask, mask_special=mask_special)
-
-        recon_mask = mask_special & ~mask
-        recon_mask_cat = recon_mask[:, :self.num_cat]
-        recon_mask_con = recon_mask[:, self.num_cat:]
-
-        if just_forward:
-            return {"out": out, "recon_mask_cat": recon_mask_cat, "recon_mask_con": recon_mask_con}
-
-        m = self.stage_metrics[stage[0:2]]
-
-        con_loss = self._con_mask_loss(x[:, self.num_cat:], out["con_mask_pred"], recon_mask_con, stage)
-        cat_loss = self._cat_mask_loss(x[:, :self.num_cat], out["cat_mask_pred"], recon_mask_cat, stage) if self.num_cat > 0 else torch.tensor(0.0, device=x.device)
-        mask_loss = con_loss + cat_loss
-
-        loss_order = self._cls_loss(out["order_logits"], y_order, m["order_acc"])
-        loss_family = self._cls_loss(out["family_logits"], y_family, m["family_acc"])
-        loss_genus = self._cls_loss(out["genus_logits"], y_genus, m["genus_acc"])
-
-        total = loss_order + loss_family + loss_genus * self.hparams.train_genus + mask_loss
-
-        logs_losses = {
-            f"{stage}/loss_total": total,
-            f"{stage}/loss_mask": mask_loss,
-            f"{stage}/loss_order": loss_order,
-            f"{stage}/loss_family": loss_family,
-            f"{stage}/loss_genus": loss_genus,
-        }
-        logs_metrics = {
-            f"{stage}/mask_mse": m["mask_mse"],
-            f"{stage}/acc_order": m["order_acc"],
-            f"{stage}/acc_family": m["family_acc"],
-            f"{stage}/acc_genus": m["genus_acc"],
-        }
-        if self.num_cat > 0:
-            for j, acc_metric in enumerate(m["cat_acc"]):
-                logs_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
-
-        return {
-            "loss": total, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
-            "batch_size": x.size(0), "recon_mask_cat": recon_mask_cat,
-            "recon_mask_con": recon_mask_con, "out": out,
-        }
+# backward-compatible alias: instantiate with target_info=None for the old behaviour
+NoTaxaTabularModule = TabularModule

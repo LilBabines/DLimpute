@@ -1,8 +1,9 @@
 from typing import Tuple, List
 
-from timm.layers.drop import DropPath 
+from timm.layers.drop import DropPath
 import torch
 from torch import nn
+import torchmetrics
 
 from collections import OrderedDict
 
@@ -10,12 +11,12 @@ from collections import OrderedDict
 class CLIPLoss(torch.nn.Module):
   """
   Loss function for multimodal contrastive learning based off of the CLIP paper.
-  
+
   Embeddings are taken, L2 normalized and dot product between modalities is calculated to generate a cosine
   similarity between all combinations of subjects in a cross-modal fashion. Tempered by temperature.
-  Loss is calculated attempting to match each subject's embeddings between the modalities i.e. the diagonal. 
+  Loss is calculated attempting to match each subject's embeddings between the modalities i.e. the diagonal.
   """
-  def __init__(self, 
+  def __init__(self,
                temperature: float,
                lambda_0: float = 0.5) -> None:
     super(CLIPLoss, self).__init__()
@@ -36,11 +37,11 @@ class CLIPLoss(torch.nn.Module):
     #logits = torch.matmul(out0, out1.T) * torch.exp(torch.tensor(self.temperature))
     logits = torch.matmul(out0, out1.T) / self.temperature
     labels = torch.arange(len(out0), device=out0.device)
-    
+
     loss_0 = self.lambda_0 * self.cross_entropy(logits, labels)
     loss_1 = self.lambda_1 * self.cross_entropy(logits.T, labels)
     loss = loss_0 + loss_1
-  
+
     return loss, logits, labels
 
 
@@ -73,7 +74,6 @@ class MLP(nn.Module):
             m.weight.data.fill_(1.0)
         if isinstance(m, nn.Linear) and m.bias is not None:
             m.bias.data.zero_()
-
 
     def forward(self, x):
         return self.network(x)
@@ -115,13 +115,13 @@ class Attention(nn.Module):
 
     def save_attn_gradients(self, attn_gradients):
         self.attn_gradients = attn_gradients
-        
+
     def get_attn_gradients(self):
         return self.attn_gradients
-    
+
     def save_attention_map(self, attention_map):
         self.attention_map = attention_map
-        
+
     def get_attention_map(self):
         return self.attention_map
 
@@ -145,7 +145,6 @@ class Attention(nn.Module):
         if self.save_gradients:
             attn.register_hook(self.save_attn_gradients)
         attn = self.attn_drop(attn)
-        # print(attn)
 
         x = (attn @ v).transpose(1, 2).reshape(B, N, C)
         if self.with_qkv:
@@ -174,20 +173,20 @@ class CrossAttention(nn.Module):
 
     def save_attn_gradients(self, attn_gradients):
         self.attn_gradients = attn_gradients
-        
+
     def get_attn_gradients(self):
         return self.attn_gradients
-    
+
     def save_attention_map(self, attention_map):
         self.attention_map = attention_map
-        
+
     def get_attention_map(self):
         return self.attention_map
 
     def forward(self, q, k, visualize=False):
         B,N_k,K = k.shape
         _,N_q,_ = q.shape
-        kv = self.kv_proj(k).reshape(B,N_k,2,self.num_heads,K//self.num_heads).permute(2, 0, 3, 1, 4)  # 
+        kv = self.kv_proj(k).reshape(B,N_k,2,self.num_heads,K//self.num_heads).permute(2, 0, 3, 1, 4)
         k,v = kv[0], kv[1]  # (B,H,N,C)
         q = self.q_proj(q).reshape(B,N_q,self.num_heads,K//self.num_heads).permute(0,2,1,3)  # (B,H,N,C)
         attn = (q @ k.transpose(-2,-1))*self.scale
@@ -241,12 +240,12 @@ class Block(nn.Module):
             tmp, self_attn = self.attn(self.norm1(x), mask=mask, visualize=visualize)
             x = x+self.drop_path(tmp)
             if self.is_cross_attention:
-                assert encoder_hidden_states is not None      
+                assert encoder_hidden_states is not None
                 tmp, cross_attn = self.cross_attn(self.cross_norm(x), encoder_hidden_states, visualize=visualize)
                 x = x+self.drop_path(tmp)
             x = x + self.drop_path(self.mlp(self.norm2(x)))
             return x, {'self_attn':self_attn, 'cross_attn': cross_attn if self.is_cross_attention else None} # pyright: ignore[reportPossiblyUnboundVariable]
-        
+
 
 def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.", "classifier_family.","classifier_genus.")):
     print("Load from ",ckpt_path)
@@ -264,8 +263,58 @@ def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.",
     missing, unexpected = model.load_state_dict(filtered, strict=False)
     if missing :
         print("Missing keys:", missing)
-    
+
     if unexpected :
         print("Unexpected keys:", unexpected)
 
 
+class TargetHeadsMixin:
+    """Adds target-agnostic classification heads to a LightningModule.
+
+    Builds one head + one Accuracy metric per entry of ``target_info``
+    (an OrderedDict ``{y_name: n_classes}``, typically ``datamodule.target_info``).
+    If ``target_info`` is None/empty there are NO heads, so the same module does
+    pure self-supervised (imputation / contrastive) training when the data has no
+    ``y_`` columns -- mirroring the agnostic datasets.
+
+    The host module must define ``self.cls_loss_fn`` (CrossEntropy with
+    ``ignore_index=-1``). Optionally set ``self.target_weights`` ({name: float})
+    before calling ``build_target_heads`` to up/down-weight a target (e.g.
+    ``{"y_genus": 0.0}`` reproduces the old ``train_genus=False``). Head, metric
+    and target-dict orderings all follow the ``y_`` column order.
+    """
+
+    def build_target_heads(self, input_dim, target_info, hidden_dims=()):
+        self.target_info = OrderedDict(target_info or {})
+        self.target_weights = getattr(self, "target_weights", {}) or {}
+        self.target_heads = nn.ModuleDict({
+            name: MLP(input_dim=input_dim, output_dim=n, hidden_dims=list(hidden_dims))
+            for name, n in self.target_info.items()
+        })
+
+    def make_target_metrics(self):
+        """Fresh per-stage metric set (call once per train / val)."""
+        return nn.ModuleDict({
+            name: torchmetrics.Accuracy(task="multiclass", num_classes=n, ignore_index=-1)
+            for name, n in self.target_info.items()
+        })
+
+    def compute_target_logits(self, z_cls):
+        """{name: (B, n_classes)} -- empty dict if no heads."""
+        return {name: head(z_cls) for name, head in self.target_heads.items()}
+
+    def target_loss(self, logits, targets, metrics, stage):
+        """Sum CE over every target present in the batch (label -1 ignored; an
+        all-missing target contributes 0). Returns (total, logs_losses, logs_metrics)."""
+        total, logs_losses, logs_metrics = 0.0, {}, {}
+        for name in self.target_heads:                    # stable model-head order
+            if name not in targets:
+                continue
+            y, log = targets[name], logits[name]
+            w = self.target_weights.get(name, 1.0)
+            l = (self.cls_loss_fn(log, y) * w) if (y != -1).any() else log.new_zeros(())
+            metrics[name].update(log, y)                  # Accuracy(ignore_index=-1)
+            total = total + l
+            logs_losses[f"{stage}/loss_{name}"] = l
+            logs_metrics[f"{stage}/acc_{name}"] = metrics[name]
+        return total, logs_losses, logs_metrics

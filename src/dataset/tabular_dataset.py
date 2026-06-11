@@ -1,67 +1,66 @@
 import lightning as L
-import torch
 import pandas as pd
 from torch.utils.data import DataLoader, Dataset
 
 from src.dataset.utils import (
+    TabularPreprocessor,
     load_tabular_data,
     load_features,
+    load_targets,
+    target_cardinalities,
+    index_targets,
     copy_paste_masks,
     augment_mask,
-    load_taxa,
 )
 
 
-class NoTaxa_TabularDataset(Dataset):
+class TabularDataset(Dataset):
+    """Target-agnostic tabular dataset.
+
+    Loads features through a (already fitted) TabularPreprocessor and, if the
+    frame has any ``y_`` columns, exposes them as a {name: label} dict per item.
+    No targets -> empty dict, so the same class works with or without labels.
+
+    __getitem__ -> (feature, mask_special, mask, targets) where
+        feature      : (H,) float  (cat codes then standardised cons)
+        mask_special : (H,) bool   augmented missingness (cells to reconstruct)
+        mask         : (H,) bool   true missingness
+        targets      : {y_name: long}  (possibly empty)
+    """
+
     def __init__(
         self,
-        data_frame,
-        n_features=46,
+        data_frame: pd.DataFrame,
+        preprocessor: TabularPreprocessor,
+        cpm_aug: float = 0.5,
         unif_aug_p: float = 0.5,
         unif_aug_ratio: float = 0.2,
-        cpm_aug: float = 0.5,
     ):
         self.data_frame = data_frame
-        self.features, self.mask, self.valid_mask = load_features(data_frame, n_features)
+        self.features, self.mask, self.valid_mask = load_features(data_frame, preprocessor)
+        self.targets = load_targets(data_frame)
 
         self.cpm_aug = cpm_aug
         self.unif_aug_p = unif_aug_p
         self.unif_aug_ratio = unif_aug_ratio
-        self.cpm = copy_paste_masks(self.features) if cpm_aug > 0.0 else None
+        self.cpm = copy_paste_masks(self.mask) if cpm_aug > 0.0 else None
 
     def __len__(self) -> int:
-        return len(self.data_frame)
+        return self.features.size(0)
 
     def __getitem__(self, idx: int):
-        feature = self.features[idx]
         mask = self.mask[idx]
         mask_special = augment_mask(
             mask, self.valid_mask[idx], self.cpm,
             self.cpm_aug, self.unif_aug_p, self.unif_aug_ratio,
         )
-        return feature, mask_special, mask
-
-
-class WithTaxa_TabularDataset(NoTaxa_TabularDataset):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.order_idx, self.family_idx, self.genus_idx = load_taxa(
-            self.data_frame, fill_genus=True
-        )
-
-    def __getitem__(self, idx: int):
-        return (
-            *super().__getitem__(idx),
-            self.order_idx[idx],
-            self.family_idx[idx],
-            self.genus_idx[idx],
-        )
+        return self.features[idx], mask_special, mask, index_targets(self.targets, idx)
 
 
 class PredictTabularDataset(Dataset):
-    def __init__(self, data_frame, n_features=46):
+    def __init__(self, data_frame: pd.DataFrame, preprocessor: TabularPreprocessor):
         self.data_frame = data_frame
-        self.features, self.mask, _ = load_features(data_frame, n_features)
+        self.features, self.mask, _ = load_features(data_frame, preprocessor)
 
     def __len__(self) -> int:
         return self.features.size(0)
@@ -74,46 +73,72 @@ class Tabular_Datamodule(L.LightningDataModule):
     def __init__(
         self,
         data_frame_path: str,
+        preprocessor_path: str = "preprocessor.pkl",
         batch_size: int = 32,
         num_workers: int = 4,
         cpm_aug: float = 0.0,
         unif_aug_p: float = 0.5,
         unif_aug_ratio: float = 0.2,
-        n_features: int = 46,
-        with_taxonomy: bool = False,
+        categorical_cols=None,
     ):
         super().__init__()
         self.data_frame_path = data_frame_path
+        self.preprocessor_path = preprocessor_path
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.cpm_aug = cpm_aug
         self.unif_aug_p = unif_aug_p
         self.unif_aug_ratio = unif_aug_ratio
-        self.n_features = n_features
-        self.with_taxonomy = with_taxonomy
+        self.categorical_cols = categorical_cols
 
+        # populated in setup(); the model reads these to build its heads/losses.
+        self.preprocessor: TabularPreprocessor | None = None
+        self.field_lengths_tabular: list[int] | None = None
+        self.target_info = None  # OrderedDict {y_name: n_classes}
+
+    # -- helpers ----------------------------------------------------------
+    def _compute_target_info(self):
+        full = pd.read_csv(self.data_frame_path)        # all splits -> all classes
+        self.target_info = target_cardinalities(full)
+
+    def _fit_preprocessor(self, train_df):
+        self.preprocessor = TabularPreprocessor(
+            categorical_cols=self.categorical_cols
+        ).fit(train_df)
+        self.preprocessor.save(self.preprocessor_path)
+        self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+
+    def _load_preprocessor(self):
+        self.preprocessor = TabularPreprocessor.load(self.preprocessor_path)
+        self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+
+    # -- setup ------------------------------------------------------------
     def setup(self, stage: str | None = None):
-        DatasetCls = WithTaxa_TabularDataset if self.with_taxonomy else NoTaxa_TabularDataset
         common = dict(
-            n_features=self.n_features,
             cpm_aug=self.cpm_aug,
             unif_aug_p=self.unif_aug_p,
             unif_aug_ratio=self.unif_aug_ratio,
         )
 
         if stage == "fit":
+            self._compute_target_info()
             train_df, val_df = load_tabular_data(self.data_frame_path)
-            self.train_dataset = DatasetCls(train_df, **common)
-            self.val_dataset = DatasetCls(val_df, **common)
+            self._fit_preprocessor(train_df)
+            self.train_dataset = TabularDataset(train_df, self.preprocessor, **common)
+            self.val_dataset = TabularDataset(val_df, self.preprocessor, **common)
 
         elif stage == "validate":
+            self._compute_target_info()
+            self._load_preprocessor()
             _, val_df = load_tabular_data(self.data_frame_path)
-            self.val_dataset = DatasetCls(val_df, **common)
+            self.val_dataset = TabularDataset(val_df, self.preprocessor, **common)
 
         elif stage == "predict":
+            self._load_preprocessor()
             df = pd.read_csv(self.data_frame_path)
-            self.predict_dataset = PredictTabularDataset(df, n_features=self.n_features)
+            self.predict_dataset = PredictTabularDataset(df, self.preprocessor)
 
+    # -- loaders ----------------------------------------------------------
     def train_dataloader(self):
         return DataLoader(
             self.train_dataset, batch_size=self.batch_size,

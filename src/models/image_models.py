@@ -7,15 +7,18 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from typing import Dict, Optional, Tuple, List
 
-from src.models.utils import MLP
+from src.models.utils import MLP, TargetHeadsMixin
 from src.dataset.predict_utils import predict_with_mc, enable_mc_dropout
 
 
-class NoTaxaImageModule(L.LightningModule):
+class ImageModule(TargetHeadsMixin, L.LightningModule):
+    """Image module: reconstruct tabular features from the image (imputation)
+    + (optional) classification targets driven by ``target_info``."""
 
     def __init__(self, lr: float = 1e-5,
                  field_lengths_tabular=[1]*30,
-                 backbone_name="vit_small_patch32_224"):
+                 backbone_name="vit_small_patch32_224",
+                 target_info=None, target_weights: Optional[dict] = None):
         super().__init__()
         self.save_hyperparameters()
 
@@ -23,46 +26,41 @@ class NoTaxaImageModule(L.LightningModule):
         self.embedding_dim = self.backbone.num_features
 
         self.tabPredictorHead = ImageMaskPredictorHead(
-            field_lengths_tabular=field_lengths_tabular, input_dim=2*self.embedding_dim,
+            field_lengths_tabular=field_lengths_tabular, input_dim=2 * self.embedding_dim,
         )
-
-        # Convenience attributes (used by predict_utils.impute_dataframe)
         self.num_cat = self.tabPredictorHead.num_cat
         self.num_con = self.tabPredictorHead.num_con
 
         self.lr = lr
         self.n_mc = 1
-
         self.reg_loss_fn = torch.nn.SmoothL1Loss()
         self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1)
+
+        self.target_weights = target_weights or {}
+        self.build_target_heads(self.embedding_dim, target_info)
 
         self.stage_metrics = nn.ModuleDict({
             "tr": self._make_metrics(field_lengths_tabular),
             "va": self._make_metrics(field_lengths_tabular),
         })
-
-        self._reg_buf = {
-            "tr": {"preds": [], "targs": []},
-            "va": {"preds": [], "targs": []},
-        }
+        self._reg_buf = {"tr": {"preds": [], "targs": []}, "va": {"preds": [], "targs": []}}
 
     def _make_metrics(self, field_lengths_tabular):
         cat_lengths = [field_lengths_tabular[i] for i in range(self.num_cat)]
-        cat_acc = nn.ModuleList([
-            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
-            for card in cat_lengths
-        ])
-
-        return nn.ModuleDict({
+        metrics = nn.ModuleDict({
             "mask_mse": torchmetrics.MeanSquaredError(),
-            "cat_acc": cat_acc,
+            "cat_acc": nn.ModuleList([
+                torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
+                for card in cat_lengths
+            ]),
         })
+        metrics.update(self.make_target_metrics())
+        return metrics
 
     def _con_mask_loss(self, y_true, y_pred, mask, stage: str):
         x_target = y_true[mask]
         x_hat = y_pred[mask]
         loss = self.reg_loss_fn(x_hat, x_target)
-
         self._reg_buf[stage[0:2]]["preds"].append(x_hat.detach())
         self._reg_buf[stage[0:2]]["targs"].append(x_target.detach())
         self.stage_metrics[stage[0:2]]["mask_mse"].update(x_hat, x_target)
@@ -72,24 +70,21 @@ class NoTaxaImageModule(L.LightningModule):
         total_loss = 0.0
         total_count = 0
         cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
-
         for j in range(self.num_cat):
             idx = mask[:, j]
             if idx.sum() == 0:
                 continue
             target = y_true[idx, j].long()
             pred = y_pred_list[j][idx]
-            loss_j = self.cls_loss_fn(pred, target)
-            total_loss += loss_j
+            total_loss += self.cls_loss_fn(pred, target)
             total_count += idx.sum()
             cat_acc_modules[j].update(pred, target)
-
         if total_count == 0:
             return torch.tensor(0.0, device=y_true.device)
         return total_loss / total_count
 
     @staticmethod
-    def _safe_r2(preds_1d: torch.Tensor, targets_1d: torch.Tensor) -> torch.Tensor:
+    def _safe_r2(preds_1d, targets_1d):
         n = targets_1d.numel()
         if n < 2:
             return torch.tensor(float("nan"), device=targets_1d.device)
@@ -103,64 +98,55 @@ class NoTaxaImageModule(L.LightningModule):
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]
         if len(buf["targs"]) == 0:
-            r2 = torch.tensor(float("nan"), device=self.device)
-            bs = 1
+            r2, bs = torch.tensor(float("nan"), device=self.device), 1
         else:
             preds = torch.cat(buf["preds"]).flatten()
             targs = torch.cat(buf["targs"]).flatten()
-            r2 = self._safe_r2(preds, targs)
-            bs = targs.size(0)
+            r2, bs = self._safe_r2(preds, targs), targs.size(0)
         self.log(f"{stage}/r2_reconstruction", r2, on_step=False, on_epoch=True,
                  prog_bar=True, sync_dist=(stage == "val"), batch_size=bs)
         buf["preds"].clear()
         buf["targs"].clear()
 
     def forward(self, x) -> Dict[str, torch.Tensor]:
-        tokens = self.backbone.forward_features(x)       # B, N+1, D
-
-        z_cls = tokens[:, 0, :]                           # B, D
-        z_reg = tokens[:, 1:, :].mean(dim=1)              # B, D
-
+        tokens = self.backbone.forward_features(x)      # B, N+1, D
+        z_cls = tokens[:, 0, :]
+        z_reg = tokens[:, 1:, :].mean(dim=1)
         y_con, y_cat = self.tabPredictorHead(torch.cat([z_cls, z_reg], dim=1))
-
         return {
             "tokens": tokens,
             "con_mask_pred": y_con,
             "cat_mask_pred": y_cat,
+            "target_logits": self.compute_target_logits(z_cls),
         }
 
-    # ---------- steps ----------
-
     def step(self, batch, stage: str, just_forward=False):
-        if len(batch) == 3:
-            image, features, valid_mask = batch
-        else:
-            image, features, _ = batch
+        # agnostic batch: (image, features, valid_mask, targets)
+        image, features, valid_mask = batch[0], batch[1], batch[2]
+        targets = batch[3] if len(batch) > 3 else {}
+        if valid_mask is None:
             valid_mask = ~torch.isnan(features)
 
         out = self(image)
-
         if just_forward:
             return {"out": out}
 
         mask_cat = valid_mask[:, :self.num_cat]
-        features_cat = features[:, :self.num_cat]
         mask_con = valid_mask[:, self.num_cat:]
+        features_cat = features[:, :self.num_cat]
         features_con = features[:, self.num_cat:]
 
-        loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage=stage) if mask_con.any() else features.new_zeros(())
-        loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage=stage) if mask_cat.any() else features.new_zeros(())
-        loss = loss_reg + loss_cat
+        loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage) if mask_con.any() else features.new_zeros(())
+        loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage) if mask_cat.any() else features.new_zeros(())
+        mask_loss = loss_reg + loss_cat
 
-        logs_losses = {
-            f"{stage}/loss_reg": loss_reg,
-            f"{stage}/loss_cat": loss_cat,
-            f"{stage}/loss": loss,
-        }
         m = self.stage_metrics[stage[0:2]]
-        logs_metrics = {
-            f"{stage}/mask_mse": m["mask_mse"],
-        }
+        clf_loss, clf_log_losses, clf_log_metrics = self.target_loss(out["target_logits"], targets, m, stage)
+        loss = mask_loss + clf_loss
+
+        logs_losses = {f"{stage}/loss_reg": loss_reg, f"{stage}/loss_cat": loss_cat,
+                       f"{stage}/loss_mask": mask_loss, f"{stage}/loss": loss, **clf_log_losses}
+        logs_metrics = {f"{stage}/mask_mse": m["mask_mse"], **clf_log_metrics}
 
         return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
                 "batch_size": features.size(0), "out": out}
@@ -187,17 +173,13 @@ class NoTaxaImageModule(L.LightningModule):
         image, features, mask = batch
         nan_mask = torch.isnan(features)
         n_mc = getattr(self, "n_mc", 1)
-
         if n_mc > 1:
             enable_mc_dropout(self)
 
         def _forward():
             return self(image)
 
-        return predict_with_mc(
-            _forward, features, nan_mask,
-            self.num_cat, self.num_con, n_mc,
-        )
+        return predict_with_mc(_forward, features, nan_mask, self.num_cat, self.num_con, n_mc)
 
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
@@ -205,113 +187,11 @@ class NoTaxaImageModule(L.LightningModule):
         return {"optimizer": optimizer, "lr_scheduler": scheduler}
 
 
-class ImageModule(NoTaxaImageModule):
-
-    def __init__(self, order_num_classes=37, family_num_classes=213, genus_num_classes=1899,
-                 train_genus=True, **kwargs):
-        super().__init__(**kwargs)
-        self.save_hyperparameters()
-
-        self.classifier_order  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.order_num_classes, hidden_dims=[])
-        self.classifier_family = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.family_num_classes, hidden_dims=[])
-        self.classifier_genus  = MLP(input_dim=self.embedding_dim, output_dim=self.hparams.genus_num_classes, hidden_dims=[])
-
-        self.stage_metrics = nn.ModuleDict({
-            "tr": self._make_metrics(self.hparams.field_lengths_tabular),
-            "va": self._make_metrics(self.hparams.field_lengths_tabular),
-        })
-
-    def _make_metrics(self, field_lengths_tabular):
-        cat_lengths = [field_lengths_tabular[i] for i in range(self.num_cat)]
-        cat_acc = nn.ModuleList([
-            torchmetrics.Accuracy(task="multiclass", num_classes=card, average="micro")
-            for card in cat_lengths
-        ])
-
-        return nn.ModuleDict({
-            "mask_mse": torchmetrics.MeanSquaredError(),
-            "order_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.order_num_classes),
-            "family_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.family_num_classes),
-            "genus_acc": torchmetrics.Accuracy(task="multiclass", num_classes=self.hparams.genus_num_classes),
-            "cat_acc": cat_acc,
-        })
-
-    def forward(self, x) -> Dict[str, torch.Tensor]:
-        tokens = self.backbone.forward_features(x)
-
-        z_cls = tokens[:, 0, :]
-        z_reg = tokens[:, 1:, :].mean(dim=1)
-
-        y_con, y_cat = self.tabPredictorHead(torch.cat([z_cls, z_reg], dim=1))
-
-        return {
-            "tokens": tokens,
-            "con_mask_pred": y_con,
-            "cat_mask_pred": y_cat,
-            "order_logits": self.classifier_order(z_cls),
-            "family_logits": self.classifier_family(z_cls),
-            "genus_logits": self.classifier_genus(z_cls),
-        }
-
-    def step(self, batch, stage: str, just_forward=False):
-        if len(batch) == 6:
-            image, features, valid_mask, order, family, genus = batch
-        else:
-            image, features, _, _, order, family, genus = batch
-            valid_mask = ~torch.isnan(features)
-
-        out = self(image)
-
-        if just_forward:
-            return {"out": out}
-
-        mask_cat = valid_mask[:, :self.num_cat]
-        features_cat = features[:, :self.num_cat]
-        mask_con = valid_mask[:, self.num_cat:]
-        features_con = features[:, self.num_cat:]
-
-        loss_reg = self._con_mask_loss(features_con, out["con_mask_pred"], mask_con, stage=stage) if mask_con.any() else features.new_zeros(())
-        loss_cat = self._cat_mask_loss(features_cat, out["cat_mask_pred"], mask_cat, stage=stage) if mask_cat.any() else features.new_zeros(())
-        mask_loss = loss_reg + loss_cat
-
-        loss_clf_order  = self.cls_loss_fn(out["order_logits"], order)
-        loss_clf_family = self.cls_loss_fn(out["family_logits"], family)
-        loss_clf_genus  = self.cls_loss_fn(out["genus_logits"], genus) if not (genus == -1).all() else loss_clf_family.new_zeros(())
-        loss_clf = loss_clf_order + loss_clf_family + loss_clf_genus
-
-        loss = loss_clf + mask_loss
-
-        logs_losses = {
-            f"{stage}/loss_mask": mask_loss,
-            f"{stage}/loss_clf": loss_clf,
-            f"{stage}/loss": loss,
-            f"{stage}/loss_clf_order": loss_clf_order,
-            f"{stage}/loss_clf_family": loss_clf_family,
-            f"{stage}/loss_clf_genus": loss_clf_genus,
-        }
-
-        m = self.stage_metrics[stage[0:2]]
-        m["order_acc"].update(out["order_logits"], order)
-        m["family_acc"].update(out["family_logits"], family)
-        m["genus_acc"].update(out["genus_logits"], genus)
-
-        logs_metrics = {
-            f"{stage}/mask_mse": m["mask_mse"],
-            f"{stage}/accuracy_order": m["order_acc"],
-            f"{stage}/accuracy_family": m["family_acc"],
-            f"{stage}/accuracy_genus": m["genus_acc"],
-        }
-
-        return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
-                "batch_size": features.size(0), "out": out}
-
-
 class ImageMaskPredictorHead(nn.Module):
 
     def __init__(self, field_lengths_tabular: List[int], input_dim: int) -> None:
         super(ImageMaskPredictorHead, self).__init__()
         self.input_dim = input_dim
-
         self.field_lengths_tabular = field_lengths_tabular
         self.cat_lengths_tabular = []
         self.con_lengths_tabular = []
@@ -327,9 +207,7 @@ class ImageMaskPredictorHead(nn.Module):
         self.num_con = len(self.con_lengths_tabular)
         self.num_cat = len(self.cat_lengths_tabular)
         self.num_unique_cat = sum(self.cat_lengths_tabular)
-
         self.con_regressor = MLP(input_dim=self.input_dim, output_dim=self.num_con, hidden_dims=[self.input_dim // 2])
-
         self.apply(self._init_weights)
 
     def _init_weights(self, m):
@@ -356,23 +234,12 @@ def build_model_backbone(backbone_name: str = "vit_small_patch32_224") -> torch.
     return backbone
 
 
-def load_backbone_from_ckpt(
-    ckpt_path: str,
-    backbone: nn.Module,
-    prefix: str = "model.backbone.",
-    strict: bool = True,
-) -> None:
+def load_backbone_from_ckpt(ckpt_path: str, backbone: nn.Module,
+                            prefix: str = "model.backbone.", strict: bool = True) -> None:
     ckpt = torch.load(ckpt_path, map_location="cpu")
     state_dict = ckpt["state_dict"]
-
-    backbone_state = {
-        k.replace(prefix, ""): v
-        for k, v in state_dict.items()
-        if k.startswith(prefix)
-    }
-
+    backbone_state = {k.replace(prefix, ""): v for k, v in state_dict.items() if k.startswith(prefix)}
     missing_keys, unexpected_keys = backbone.load_state_dict(backbone_state, strict=strict)
-
     if missing_keys:
         print("=== Missing keys ===")
         for k in missing_keys:
@@ -381,8 +248,11 @@ def load_backbone_from_ckpt(
         print("\n=== Unexpected keys ===")
         for k in unexpected_keys:
             print(k)
-
     print(f"Loaded backbone weights from {ckpt_path}.")
+
+
+# backward-compatible alias
+NoTaxaImageModule = ImageModule
 
 
 if __name__ == "__main__":
