@@ -17,6 +17,7 @@ TRANSFORM = Compose([
 
 # Columns that are never features nor prediction targets.
 META_COLS = ("split", "image_name", "img_files")
+META_PREFIX = "meta_"
 # Prediction columns (taxonomy, etc.) are identified by this prefix.
 TARGET_PREFIX = "y_"
 
@@ -66,7 +67,7 @@ class TabularPreprocessor:
     def __init__(self, categorical_cols=None, meta_cols=META_COLS,
                  outlier_threshold: float = 4.0, eps: float = 1e-6):
         self.categorical_cols = list(categorical_cols) if categorical_cols else None
-        self.meta_cols = set(meta_cols)
+        self.meta_cols = set(meta_cols) 
         self.outlier_threshold = outlier_threshold
         self.eps = eps
         self._fitted = False
@@ -74,7 +75,7 @@ class TabularPreprocessor:
     # -- column discovery -------------------------------------------------
     def _feature_columns(self, df: pd.DataFrame):
         return [c for c in df.columns
-                if not c.startswith(TARGET_PREFIX) and c not in self.meta_cols]
+                if not c.startswith(TARGET_PREFIX) and not c.startswith(META_PREFIX) and c not in self.meta_cols]
 
     def _is_categorical(self, df: pd.DataFrame, col: str) -> bool:
         if self.categorical_cols is not None:
@@ -92,6 +93,7 @@ class TabularPreprocessor:
         self.feature_order = self.cat_cols + self.con_cols
         self.original_feature_order = feats
         self.target_cols = [c for c in df.columns if c.startswith(TARGET_PREFIX)]
+        self.fit_targets(df)   # train fallback; call fit_targets(full_df) for full coverage
 
         # categorical encoder (unknown & missing -> -1)
         if self.cat_cols:
@@ -186,10 +188,13 @@ class TabularPreprocessor:
         (``-1`` -> NaN)."""
         x = features.detach().cpu().numpy()
         out = {}
-
+ 
         nc = len(self.cat_cols)
         if self.cat_cols:
-            codes = np.rint(x[:, :nc]).astype(np.int64)
+            # non-finite predictions (NaN/inf) -> -1 (decoded as missing) so the
+            # int cast never warns and never yields garbage indices
+            cat_x = np.nan_to_num(x[:, :nc], nan=-1.0, posinf=-1.0, neginf=-1.0)
+            codes = np.rint(cat_x).astype(np.int64)
             for j, col in enumerate(self.cat_cols):
                 cats = self.cat_encoder.categories_[j]
                 col_codes = codes[:, j]
@@ -197,20 +202,68 @@ class TabularPreprocessor:
                 valid = (col_codes >= 0) & (col_codes < len(cats))
                 labels[valid] = cats[col_codes[valid]]
                 out[col] = labels
-
+ 
         if self.con_cols:
             z = x[:, nc:]
             xr = z * self.con_scale_ + self.con_mean_
             for j, col in enumerate(self.con_cols):
                 out[col] = xr[:, j]
-
+ 
         return pd.DataFrame(out)[self.original_feature_order]
-
+ 
     def inverse_transform_imputation(self, features_filled: torch.Tensor) -> pd.DataFrame:
         """Alias for clarity: pass the feature tensor in which masked cells have
         been replaced by the model's predictions (cats = argmax class index,
         cons = predicted standardised value), get original-scale values back."""
         return self.inverse_transform_features(features_filled)
+
+
+    # -- targets ----------------------------------------------------------
+    def fit_targets(self, df: pd.DataFrame):
+        """Fit label encoders for the ``y_`` columns. Numeric columns are treated
+        as already-indexed (identity); non-numeric (string labels) get a sorted
+        category->index map. Sets ``self.target_info`` ({name: n_classes}). Pass
+        the FULL labelled frame (all splits) for complete class coverage."""
+        self.target_cols = [c for c in df.columns if c.startswith(TARGET_PREFIX)]
+        self.target_encoders = OrderedDict()
+        self.target_info = OrderedDict()
+        for col in self.target_cols:
+            s = df[col]
+            if pd.api.types.is_numeric_dtype(s):
+                self.target_encoders[col] = None                       # already indices
+                vals = s.dropna()
+                self.target_info[col] = int(vals.astype(int).max()) + 1 if len(vals) else 0
+            else:
+                cats = sorted(map(str, pd.Series(s.dropna().unique()).tolist()))
+                self.target_encoders[col] = {c: i for i, c in enumerate(cats)}
+                self.target_info[col] = len(cats)
+        return self
+
+    def transform_targets(self, df: pd.DataFrame) -> "OrderedDict[str, torch.Tensor]":
+        """{name -> long tensor} using the fitted encoders. Missing / unknown
+        labels become -1 (ignored by CrossEntropy with ignore_index=-1)."""
+        out: "OrderedDict[str, torch.Tensor]" = OrderedDict()
+        for col in self.target_cols:
+            if col not in df.columns:
+                continue
+            s = df[col]
+            enc = self.target_encoders.get(col)
+            if enc is None:                                            # numeric indices
+                codes = s.fillna(-1).astype(int).to_numpy()
+            else:                                                      # string -> index
+                codes = s.map(lambda v: enc.get(str(v), -1) if pd.notna(v) else -1).to_numpy()
+            out[col] = torch.tensor(np.asarray(codes, dtype=np.int64), dtype=torch.long)
+        return out
+
+    def inverse_transform_targets(self, name: str, codes) -> np.ndarray:
+        """Map predicted indices back to original labels (numeric targets stay
+        integers; unknown index -> None)."""
+        codes = np.asarray(codes).astype(int)
+        enc = self.target_encoders.get(name)
+        if enc is None:
+            return codes
+        inv = {i: c for c, i in enc.items()}
+        return np.array([inv.get(int(c), None) for c in codes], dtype=object)
 
     # -- persistence ------------------------------------------------------
     @property
@@ -246,27 +299,61 @@ def load_features(data_frame: pd.DataFrame, preprocessor: TabularPreprocessor):
     return preprocessor.transform(data_frame)
 
 
-def load_targets(data_frame: pd.DataFrame, fill_missing: bool = True) -> "OrderedDict[str, torch.Tensor]":
-    """Return an ordered mapping {y_column -> long tensor} for every prediction
-    column (prefix ``y_``). Missing labels become -1 (ignored by CrossEntropy
-    with ignore_index=-1). Empty mapping if the frame has no ``y_`` columns."""
+def load_targets(data_frame: pd.DataFrame, preprocessor: "TabularPreprocessor" = None,
+                 fill_missing: bool = True) -> "OrderedDict[str, torch.Tensor]":
+    """Return {y_column -> long tensor} for every prediction column (prefix
+    ``y_``). Missing labels become -1 (ignored by CrossEntropy ignore_index=-1).
+
+    Encoding behaviour ("preprocess targets if not already done"):
+      * If ``preprocessor`` (with fitted target encoders) is given, it is used --
+        string labels are mapped to indices consistently across train/val/predict
+        and the mapping is invertible. THIS IS THE RECOMMENDED PATH.
+      * Otherwise it falls back to standalone encoding: numeric columns are kept
+        as indices; string columns are label-encoded on the fly with a warning,
+        because per-call encoding is NOT guaranteed consistent across splits and
+        cannot be inverted.
+    """
+    cols = [c for c in data_frame.columns if c.startswith(TARGET_PREFIX)]
+    if preprocessor is not None and getattr(preprocessor, "target_encoders", None) is not None:
+        return preprocessor.transform_targets(data_frame)
+
     targets: "OrderedDict[str, torch.Tensor]" = OrderedDict()
-    for col in [c for c in data_frame.columns if c.startswith(TARGET_PREFIX)]:
+    for col in cols:
         s = data_frame[col]
-        if fill_missing:
-            s = s.fillna(-1)
-        targets[col] = torch.tensor(s.astype(int).values, dtype=torch.long)
+        if pd.api.types.is_numeric_dtype(s):
+            s = s.fillna(-1) if fill_missing else s
+            codes = s.astype(int).to_numpy()
+        else:
+            import warnings
+            warnings.warn(
+                f"load_targets: target '{col}' holds string labels but no fitted "
+                f"preprocessor was provided; encoding on the fly (NOT consistent "
+                f"across splits, NOT invertible). Fit a TabularPreprocessor and "
+                f"pass it instead.",
+                stacklevel=2,
+            )
+            cats = sorted(map(str, pd.Series(s.dropna().unique()).tolist()))
+            m = {c: i for i, c in enumerate(cats)}
+            codes = s.map(lambda v: m.get(str(v), -1) if pd.notna(v) else -1).to_numpy()
+        targets[col] = torch.tensor(np.asarray(codes, dtype=np.int64), dtype=torch.long)
     return targets
 
 
 def target_cardinalities(data_frame: pd.DataFrame) -> "OrderedDict[str, int]":
-    """Return {y_column -> n_classes} (max label + 1), computed over the given
-    frame. Pass the FULL labelled set (all splits) so classes absent from a
-    single split are still counted. The model uses this to size its heads."""
+    """Return {y_column -> n_classes}, computed over the given frame. Pass the
+    FULL labelled set (all splits) so classes absent from a single split are
+    still counted. Numeric targets -> max index + 1; string targets -> number of
+    unique labels. With a fitted preprocessor, prefer ``preprocessor.target_info``
+    (it matches the encoder exactly)."""
     cards: "OrderedDict[str, int]" = OrderedDict()
     for col in [c for c in data_frame.columns if c.startswith(TARGET_PREFIX)]:
         s = data_frame[col].dropna()
-        cards[col] = int(s.astype(int).max()) + 1 if len(s) else 0
+        if len(s) == 0:
+            cards[col] = 0
+        elif pd.api.types.is_numeric_dtype(s):
+            cards[col] = int(s.astype(int).max()) + 1
+        else:
+            cards[col] = int(s.nunique())
     return cards
 
 

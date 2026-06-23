@@ -242,7 +242,7 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
 
     def predict_step(self, batch, batch_idx):
         x_image, x_tab, mask = batch
-        nan_mask = torch.isnan(x_tab)
+        # nan_mask = torch.isnan(x_tab)
         n_mc = getattr(self, "n_mc", 1)
         if n_mc > 1:
             enable_mc_dropout(self)
@@ -252,7 +252,7 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
             out_img = self.img_lit(x_image)["tokens"]
             return self.forward(out_tab, out_img[:, 1:, :])
 
-        return predict_with_mc(_forward, x_tab, nan_mask, self.num_cat, self.num_con, n_mc)
+        return predict_with_mc(_forward, x_tab, mask, self.num_cat, self.num_con, n_mc)
 
     def _log_r2_and_clear(self, stage):
         buf = self._reg_buf[stage[0:2]]

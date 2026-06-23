@@ -158,63 +158,77 @@ def impute_dataframe(
     con_max_std: float = None,
     cat_min_agreement: float = None,
 ) -> pd.DataFrame:
-    """
-    Impute missing values using Trainer.predict().
+    """Impute missing values with Trainer.predict() and write them back in the
+    ORIGINAL units / labels (continuous de-standardised, categoricals decoded).
+ 
+    Works with the preprocessor-based pipeline: feature column order comes from
+    datamodule.preprocessor.feature_order (categoricals first, then continuous,
+    NOT the raw CSV order), and predictions are inverse-transformed before being
+    placed back into the dataframe at the missing cells only.
     """
     model.n_mc = n_mc
     if n_mc > 1:
         model.eval()
         enable_mc_dropout(model)
-
-    batches = trainer.predict(model, dataloaders=datamodule)
-
+ 
+    batches = trainer.predict(model, dataloaders=datamodule, ckpt_path="best")
+ 
     if n_mc <= 1:
-        imputed = torch.cat(batches, dim=0).numpy()
+        imputed = torch.cat(batches, dim=0).numpy()       # (N, H) preprocessed space
         confidence = None
     else:
         results, confs = zip(*batches)
-        imputed = torch.cat(results, dim=0).numpy()
-        confidence = torch.cat(confs, dim=0).numpy()
-
-    # fill DataFrame
-    dataframe = datamodule.predict_dataset.data_frame
-    feature_cols = dataframe.columns[:datamodule.n_features].tolist()
-    missing_mask = datamodule.predict_dataset.mask.numpy()
-
+        imputed = torch.cat(results, dim=0).numpy()       # (N, H)
+        confidence = torch.cat(confs, dim=0).numpy()       # (N, H)
+ 
+    pre = datamodule.preprocessor
+    feature_cols = pre.feature_order                       # tensor/model column order
+    num_cat = pre.num_cat
+ 
+    ds = datamodule.predict_dataset
+    dataframe = ds.data_frame
+    missing_mask = ds.mask.numpy()                         # (N, H) in feature_order
+    observed = ds.features.numpy()                         # preprocessed inputs (NaN/-1 = missing)
+ 
+    # complete preprocessed matrix (prediction at missing cells, observed elsewhere),
+    # then invert to original units/labels in original column order.
+    filled_pre = np.where(missing_mask, imputed, observed)
+    df_back = pre.inverse_transform_features(
+        torch.as_tensor(filled_pre, dtype=torch.float32)
+    )
+ 
     df_out = dataframe.copy()
     n_filled = 0
     n_rejected = 0
-    num_cat = model.num_cat
-
     for j, col in enumerate(feature_cols):
         m = missing_mask[:, j]
         if not m.any():
             continue
-
+        row_idx = np.where(m)[0]
+ 
         if confidence is not None:
             is_cat = j < num_cat
             conf_j = confidence[m, j]
-
             if is_cat and cat_min_agreement is not None:
                 accept = conf_j >= cat_min_agreement
-            elif not is_cat and con_max_std is not None:
+            elif (not is_cat) and con_max_std is not None:
                 accept = conf_j <= con_max_std
             else:
                 accept = np.ones_like(conf_j, dtype=bool)
-
-            row_idx = np.where(m)[0]
-            df_out.iloc[row_idx[accept], j] = imputed[row_idx[accept], j]
-            n_filled += accept.sum()
-            n_rejected += (~accept).sum()
         else:
-            df_out.loc[m, col] = imputed[m, j]
-            n_filled += m.sum()
-
+            accept = np.ones(len(row_idx), dtype=bool)
+ 
+        sel = row_idx[accept]
+        df_out.iloc[sel, df_out.columns.get_loc(col)] = df_back[col].to_numpy()[sel]
+        n_filled += int(accept.sum())
+        n_rejected += int((~accept).sum())
+ 
     remaining = df_out[feature_cols].isna().sum().sum()
     print(f"Filled {n_filled} values. Rejected {n_rejected}. Remaining NaN: {remaining}")
-
+ 
     if confidence is not None:
         df_conf = pd.DataFrame(confidence, columns=feature_cols, index=dataframe.index)
         df_out.attrs["confidence"] = df_conf
-
+ 
     return df_out
+

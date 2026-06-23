@@ -1,10 +1,10 @@
 hydra:
   run:
-    dir: runs/benchmark_noemie/${run.name}
+    dir: runs/larve/database_impute/${run.name}
 
 run:
   training_name: ${hydra:run.dir}  # pointe vers le même dossier
-  name: ${now:%H-%M-%S}
+  name: multi_img_full_always_img_no_pretrained
 
 defaults:
   - modality: ???

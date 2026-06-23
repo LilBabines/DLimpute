@@ -38,7 +38,7 @@ class TabularDataset(Dataset):
     ):
         self.data_frame = data_frame
         self.features, self.mask, self.valid_mask = load_features(data_frame, preprocessor)
-        self.targets = load_targets(data_frame)
+        self.targets = load_targets(data_frame, preprocessor)
 
         self.cpm_aug = cpm_aug
         self.unif_aug_p = unif_aug_p
@@ -98,19 +98,21 @@ class Tabular_Datamodule(L.LightningDataModule):
 
     # -- helpers ----------------------------------------------------------
     def _compute_target_info(self):
-        full = pd.read_csv(self.data_frame_path)        # all splits -> all classes
-        self.target_info = target_cardinalities(full)
+        self.target_info = self.preprocessor.target_info
 
-    def _fit_preprocessor(self, train_df):
+    def _fit_preprocessor(self, train_df, full_df):
         self.preprocessor = TabularPreprocessor(
             categorical_cols=self.categorical_cols
         ).fit(train_df)
+        self.preprocessor.fit_targets(full_df)            # couverture complète des classes y_
         self.preprocessor.save(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
 
     def _load_preprocessor(self):
         self.preprocessor = TabularPreprocessor.load(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
 
     # -- setup ------------------------------------------------------------
     def setup(self, stage: str | None = None):
@@ -121,14 +123,13 @@ class Tabular_Datamodule(L.LightningDataModule):
         )
 
         if stage == "fit":
-            self._compute_target_info()
+            full_df = pd.read_csv(self.data_frame_path)
             train_df, val_df = load_tabular_data(self.data_frame_path)
-            self._fit_preprocessor(train_df)
+            self._fit_preprocessor(train_df, full_df)
             self.train_dataset = TabularDataset(train_df, self.preprocessor, **common)
             self.val_dataset = TabularDataset(val_df, self.preprocessor, **common)
 
         elif stage == "validate":
-            self._compute_target_info()
             self._load_preprocessor()
             _, val_df = load_tabular_data(self.data_frame_path)
             self.val_dataset = TabularDataset(val_df, self.preprocessor, **common)

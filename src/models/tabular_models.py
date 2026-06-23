@@ -340,7 +340,7 @@ class TabularModule(TargetHeadsMixin, L.LightningModule):
 
     def predict_step(self, batch, batch_idx):
         x, mask = batch
-        nan_mask = torch.isnan(x)
+        # nan_mask = torch.isnan(x)
         n_mc = getattr(self, "n_mc", 1)
         if n_mc > 1:
             enable_mc_dropout(self)
@@ -348,7 +348,7 @@ class TabularModule(TargetHeadsMixin, L.LightningModule):
         def _forward():
             return self(x, mask=mask, mask_special=mask.clone())
 
-        return predict_with_mc(_forward, x, nan_mask, self.num_cat, self.num_con, n_mc)
+        return predict_with_mc(_forward, x, mask, self.num_cat, self.num_con, n_mc)
 
     def _log_r2_and_clear(self, stage: str):
         buf = self._reg_buf[stage[0:2]]

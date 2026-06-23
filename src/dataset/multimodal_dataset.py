@@ -46,7 +46,7 @@ class ImageTabularDataset(Dataset):
     ):
         self.data_frame = data_frame
         self.features, self.mask, self.valid_mask = load_features(data_frame, preprocessor)
-        self.targets = load_targets(data_frame)
+        self.targets = load_targets(data_frame, preprocessor)
 
         self.cpm_aug = cpm_aug
         self.unif_aug_p = unif_aug_p
@@ -134,16 +134,21 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.target_info = None  # OrderedDict {y_name: n_classes}
 
     def _compute_target_info(self):
-        self.target_info = target_cardinalities(pd.read_csv(self.data_frame_path))
+        self.target_info = self.preprocessor.target_info
 
-    def _fit_preprocessor(self, train_df):
+    def _fit_preprocessor(self, train_df, full_df):
         self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols).fit(train_df)
+        self.preprocessor.fit_targets(full_df)            # couverture complète des classes y_
         self.preprocessor.save(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
+        print("field_lengths_tabular : " , len(self.field_lengths_tabular))
+        print("target_info ,", self.target_info)
 
     def _load_preprocessor(self):
         self.preprocessor = TabularPreprocessor.load(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
 
     def setup(self, stage: str | None = None):
         common = dict(
@@ -153,34 +158,25 @@ class ImageTabularDatamodule(L.LightningDataModule):
         )
 
         if stage == "fit":
-            self._compute_target_info()
+            full_df = pd.read_csv(self.data_frame_path)
             train_df, val_df = load_tabular_data(self.data_frame_path)
-            self._fit_preprocessor(train_df)
+            self._fit_preprocessor(train_df, full_df)
             self.train_dataset = ImageTabularDataset(
-                train_df, self.preprocessor, aug=self.aug_img_train,
-                image_sampling="random", **common,
-            )
+                train_df, self.preprocessor, aug=self.aug_img_train, image_sampling="random", **common)
             self.val_dataset = ImageTabularDataset(
-                val_df, self.preprocessor, aug=self.aug_img_val,
-                image_sampling="first", **common,
-            )
+                val_df, self.preprocessor, aug=self.aug_img_val, image_sampling="first", **common)
 
         elif stage == "validate":
-            self._compute_target_info()
             self._load_preprocessor()
             _, val_df = load_tabular_data(self.data_frame_path)
             self.val_dataset = ImageTabularDataset(
-                val_df, self.preprocessor, aug=self.aug_img_val,
-                image_sampling="first", **common,
-            )
+                val_df, self.preprocessor, aug=self.aug_img_val, image_sampling="first", **common)
 
         elif stage == "predict":
             self._load_preprocessor()
             df = pd.read_csv(self.data_frame_path)
             self.predict_dataset = PredictImageTabularDataset(
-                df, self.preprocessor, self.dir_image_path,
-                aug=self.aug_img_val, image_col=self.image_col,
-            )
+                df, self.preprocessor, self.dir_image_path, aug=self.aug_img_val, image_col=self.image_col)
 
     def train_dataloader(self):
         return DataLoader(

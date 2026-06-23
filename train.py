@@ -1,8 +1,7 @@
 import torch
 from src.utils.builder import build_multimodule, build_trainer, build_multi_datamodule, \
-                            build_imagemodule, build_image_datamodule, \
-                            build_tabular_datamodule, build_tabularmodule
-
+    build_imagemodule, build_image_datamodule, \
+    build_tabular_datamodule, build_tabularmodule
 from omegaconf import DictConfig
 import hydra
 from hydra.core.hydra_config import HydraConfig
@@ -16,24 +15,20 @@ def main(cfg: DictConfig):
 
     trainer = build_trainer(cfg)
 
-    if modality=='multimodal':
-        ltg_module = build_multimodule(cfg)
+    if modality == 'multimodal':
         datamodule = build_multi_datamodule(cfg)
-
-    elif modality=='image':
-        ltg_module = build_imagemodule(cfg)
+        ltg_module = build_multimodule(cfg, datamodule)
+    elif modality == 'image':
         datamodule = build_image_datamodule(cfg)
-    
-    elif modality=="tabular":
-        ltg_module=build_tabularmodule(cfg)
-        datamodule=build_tabular_datamodule(cfg)
-    else :
-        raise Exception(f"Modality not implements : {modality}, mulimodal & image & tabular available")
+        ltg_module = build_imagemodule(cfg, datamodule)
+    elif modality == "tabular":
+        datamodule = build_tabular_datamodule(cfg)
+        ltg_module = build_tabularmodule(cfg, datamodule)
+    else:
+        raise Exception(f"Modality not implemented : {modality}, multimodal & image & tabular available")
 
-    
-    trainer.fit(ltg_module, datamodule=datamodule )
+    trainer.fit(ltg_module, datamodule=datamodule)
 
 
 if __name__ == "__main__":
     main()
-

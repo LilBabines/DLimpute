@@ -247,8 +247,8 @@ class Block(nn.Module):
             return x, {'self_attn':self_attn, 'cross_attn': cross_attn if self.is_cross_attention else None} # pyright: ignore[reportPossiblyUnboundVariable]
 
 
-def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.", "classifier_family.","classifier_genus.")):
-    print("Load from ",ckpt_path)
+def load_state_dict_exclude(model, ckpt_path, exclude_keys=("target_heads.",)):
+    print("Load from ", ckpt_path)
     ckpt = torch.load(ckpt_path, map_location="cpu")
     state = ckpt["state_dict"]
 
@@ -261,10 +261,11 @@ def load_state_dict_exclude(model,ckpt_path, exclude_keys=( "classifier_order.",
         filtered[k] = v
 
     missing, unexpected = model.load_state_dict(filtered, strict=False)
-    if missing :
+    if dropped:
+        print(f"Dropped {len(dropped)} target-head keys")
+    if missing:
         print("Missing keys:", missing)
-
-    if unexpected :
+    if unexpected:
         print("Unexpected keys:", unexpected)
 
 

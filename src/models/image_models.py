@@ -171,7 +171,7 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
 
     def predict_step(self, batch, batch_idx):
         image, features, mask = batch
-        nan_mask = torch.isnan(features)
+        # nan_mask = torch.isnan(features)
         n_mc = getattr(self, "n_mc", 1)
         if n_mc > 1:
             enable_mc_dropout(self)
@@ -179,7 +179,7 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
         def _forward():
             return self(image)
 
-        return predict_with_mc(_forward, features, nan_mask, self.num_cat, self.num_con, n_mc)
+        return predict_with_mc(_forward, features, mask, self.num_cat, self.num_con, n_mc)
 
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)

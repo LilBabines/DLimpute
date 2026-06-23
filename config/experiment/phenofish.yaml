@@ -5,20 +5,13 @@ data :
     data_frame_path: datasets/phenofish/dataset_multimodal_v1/train_val_dataset_30_traits_zscore_preprocess.csv
     dir_image_path: datasets/phenofish/dataset_multimodal_v1/preprocess_fishmorph_1_2
     cpm_aug : 1
-    n_features: 30
     batch_size: 124
     num_workers: 8
-    #multi_img_per_line: False
-    with_taxonomy: True
-  
-  field_lengths_tabular: []
+    preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
     
   # data specific
   taxonomy:
     
-    n_order: 37
-    n_family: 213
-    n_genus: 1899
     train_genus: true
 model:
   tabular:

@@ -23,7 +23,7 @@ class ImageDataset(Dataset):
     def __init__(self, data_frame, preprocessor: TabularPreprocessor, dir_image_path, augment=None):
         self.data_frame = data_frame
         self.features, _, self.valid_mask = load_features(data_frame, preprocessor)
-        self.targets = load_targets(data_frame)
+        self.targets = load_targets(data_frame, preprocessor)
         self.cached_images = cache_images(data_frame, dir_image_path)
         self.augment = augment
 
@@ -81,29 +81,31 @@ class ImageDatamodule(L.LightningDataModule):
         self.target_info = None  # OrderedDict {y_name: n_classes}
 
     def _compute_target_info(self):
-        self.target_info = target_cardinalities(pd.read_csv(self.data_frame_path))
+        self.target_info = self.preprocessor.target_info
 
-    def _fit_preprocessor(self, train_df):
+    def _fit_preprocessor(self, train_df, full_df):
         self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols).fit(train_df)
+        self.preprocessor.fit_targets(full_df)
         self.preprocessor.save(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
 
     def _load_preprocessor(self):
         self.preprocessor = TabularPreprocessor.load(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
+        self.target_info = self.preprocessor.target_info
 
     def setup(self, stage: str | None = None):
         common = dict(dir_image_path=self.dir_image_path)
 
         if stage == "fit":
-            self._compute_target_info()
+            full_df = pd.read_csv(self.data_frame_path)
             train_df, val_df = load_tabular_data(self.data_frame_path)
-            self._fit_preprocessor(train_df)
+            self._fit_preprocessor(train_df, full_df)
             self.train_dataset = ImageDataset(train_df, self.preprocessor, augment=self.aug_img_train, **common)
             self.val_dataset = ImageDataset(val_df, self.preprocessor, augment=self.aug_img_val, **common)
 
         elif stage == "validate":
-            self._compute_target_info()
             self._load_preprocessor()
             _, val_df = load_tabular_data(self.data_frame_path)
             self.val_dataset = ImageDataset(val_df, self.preprocessor, augment=self.aug_img_val, **common)

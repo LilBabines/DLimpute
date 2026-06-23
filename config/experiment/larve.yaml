@@ -2,23 +2,16 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/new_name_image_always_with_trait_perfect.csv
-    dir_image_path: datasets/larve/image_pt
+    data_frame_path: datasets/larve/database_impute/always_img.csv
+    dir_image_path: datasets/larve/database_impute/images_pt
     cpm_aug: 1
-    n_features: 46
     batch_size: 124
     num_workers: 8
-    multi_img_per_line: False
-    with_taxonomy: True
-  
-  field_lengths_tabular: [2,2,3,3,5,3,5,2,3]
+    preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
 
     
   taxonomy:
     
-    n_order: 50
-    n_family: 279
-    n_genus: 1622
     train_genus: true
 
 
