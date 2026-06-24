@@ -137,13 +137,11 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.target_info = self.preprocessor.target_info
 
     def _fit_preprocessor(self, train_df, full_df):
-        self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols).fit(train_df)
+        self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols, verbose=False).fit(train_df)
         self.preprocessor.fit_targets(full_df)            # couverture complète des classes y_
         self.preprocessor.save(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
         self.target_info = self.preprocessor.target_info
-        print("field_lengths_tabular : " , len(self.field_lengths_tabular))
-        print("target_info ,", self.target_info)
 
     def _load_preprocessor(self):
         self.preprocessor = TabularPreprocessor.load(self.preprocessor_path)

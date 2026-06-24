@@ -4,7 +4,9 @@ data:
   dataset:
     data_frame_path: datasets/larve/database_impute/always_img.csv
     dir_image_path: datasets/larve/database_impute/images_pt
-    cpm_aug: 1
+    cpm_aug: 0.5
+    unif_aug_p: 0.5
+    unif_aug_ratio: 0.2
     batch_size: 124
     num_workers: 8
     preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
@@ -28,7 +30,7 @@ model:
       lambda_classif: 1
       lambda_recon: 1
       lambda_clip: 0.5
-      lambda_encoders:  1
+      lambda_encoders:  0
       freeze_encoders: False
 
 

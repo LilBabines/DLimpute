@@ -225,6 +225,10 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
             **({f"tab/{k}": v for k, v in out_tab["logs_metrics"].items()} if self.hparams.lambda_encoders > 0 else {}),
             **({f"img/{k}": v for k, v in out_img["logs_metrics"].items()} if self.hparams.lambda_encoders > 0 else {}),
         }
+        if self.num_cat > 0:
+            for j, acc_metric in enumerate(m["cat_acc"]):
+                log_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
+
 
         return {"loss": total, "logs_losses": log_loss, "logs_metrics": log_metrics, "batch_size": x_image.size(0)}
 
@@ -281,7 +285,3 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
             "lr_scheduler": {"scheduler": plateau, "monitor": "val/total_loss",
                              "interval": "epoch", "frequency": 1, "name": "plateau"},
         }
-
-
-# backward-compatible alias
-NoTaxaMultimodalModule = MultimodalModule

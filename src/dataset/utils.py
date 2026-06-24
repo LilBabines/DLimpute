@@ -65,11 +65,14 @@ class TabularPreprocessor:
     """
 
     def __init__(self, categorical_cols=None, meta_cols=META_COLS,
-                 outlier_threshold: float = 4.0, eps: float = 1e-6):
+                 outlier_threshold: float = 4.0, eps: float = 1e-6,
+                 verbose: bool = True):
         self.categorical_cols = list(categorical_cols) if categorical_cols else None
         self.meta_cols = set(meta_cols) 
         self.outlier_threshold = outlier_threshold
         self.eps = eps
+        self.verbose = verbose
+        self.already_print=False
         self._fitted = False
 
     # -- column discovery -------------------------------------------------
@@ -133,7 +136,45 @@ class TabularPreprocessor:
             + [1] * len(self.con_cols)
         )
         self._fitted = True
+        if self.verbose and not self.already_print:
+            self._print_fit_summary()
+            self.already_print=True
         return self
+
+    def _print_fit_summary(self):
+        """Affiche, après le fit, le nom / type / cardinalité de chaque colonne
+        feature, puis chaque target avec son nombre de classes.
+
+        Sert aussi d'outil de diagnostic : un target avec moins de 2 classes
+        (souvent les niveaux profonds d'une taxonomie comme y_7 / y_8, presque
+        toujours manquants) explique une loss qui reste plate a zero et des
+        metriques a zero, car tous ses labels sont ignores (-1) ou il n'a qu'une
+        seule classe possible."""
+        # field_lengths_tabular suit feature_order (cats d'abord, puis cons)
+        card = dict(zip(self.feature_order, self.field_lengths_tabular))
+        names = list(self.feature_order) + list(self.target_cols)
+        width = max([len(c) for c in names] + [4])
+
+        line = "=" * (width + 34)
+        print(line)
+        print(f"TabularPreprocessor.fit() -> {len(self.feature_order)} features "
+              f"({len(self.cat_cols)} cat / {len(self.con_cols)} con), "
+              f"{len(self.target_cols)} targets")
+        print(line)
+
+        print("FEATURES  (card = nb de classes ; 1 = colonne continue)")
+        for c in self.cat_cols:
+            print(f"  {c:<{width}}  cat   card={card[c]}")
+        # for c in self.con_cols:
+        #     print(f"  {c:<{width}}  con   card={card[c]}")
+
+        if self.target_cols:
+            print("TARGETS  (n_classes)")
+            for c in self.target_cols:
+                n = self.target_info.get(c, 0)
+                flag = "   <-- ATTENTION: < 2 classes, loss restera plate a 0" if n < 2 else ""
+                print(f"  {c:<{width}}  n_classes={n}{flag}")
+        print(line)
 
     @staticmethod
     def _n_real_categories(cats: np.ndarray) -> int:

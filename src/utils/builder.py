@@ -50,6 +50,7 @@ def build_val_tf(cfg: DictConfig):
 #            the datamodule's preprocessor after setup("fit").
 # ---------------------------------------------------------------------------
 def build_multi_datamodule(cfg: DictConfig):
+    print("=======================================")
     ds = cfg.data.dataset
     return ImageTabularDatamodule(
         data_frame_path=ds.data_frame_path,
