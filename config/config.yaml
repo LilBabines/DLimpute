@@ -1,10 +1,13 @@
 hydra:
   run:
-    dir: runs/larve/database_impute/${run.name}
+    dir: runs/larve/20_fold/${run.name}
+  sweep:
+    dir: runs/larve/20_fold
+    subdir: fold_${hydra:job.num}   # multirun : un dossier par fold (0..19)
 
 run:
-  training_name: ${hydra:run.dir}  # pointe vers le même dossier
-  name: multi_img_full_always_img_pt_nofreeze
+  training_name: ${hydra:runtime.output_dir}  # vrai dossier de sortie du job (single OU multirun)
+  name: single                                # nom du run simple ; override si besoin
 
 defaults:
   - modality: ???

@@ -2,7 +2,7 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/database_impute/always_img.csv
+    data_frame_path: datasets/larve/20_fold/dataset_fold_0.csv
     dir_image_path: datasets/larve/database_impute/images_pt
     cpm_aug: 0.5
     unif_aug_p: 0.5
@@ -11,18 +11,18 @@ data:
     num_workers: 8
     preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
 
-    
+
   taxonomy:
-    
+
     train_genus: true
 
 
 model:
   tabular:
-    ckpt_path: runs/larve/database_impute/full_tab_pt/checkpoints/best-epoch=1299.ckpt
-  image : 
+    ckpt_path: #runs/larve/database_impute/full_tab_pt/checkpoints/best-epoch=1299.ckpt
+  image :
     ckpt_path: runs/larve/database_impute/full_img_pt/checkpoints/best-epoch=871.ckpt
-  multimodal: 
+  multimodal:
     ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
     hprams:
       lr: 0.00001
@@ -32,5 +32,3 @@ model:
       lambda_clip: 0.5
       lambda_encoders:  0
       freeze_encoders: False
-
-
