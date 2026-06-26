@@ -95,13 +95,18 @@ class ImageDatamodule(L.LightningDataModule):
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
         self.target_info = self.preprocessor.target_info
 
+
+    def setup_preprocessing(self):
+        full_df = pd.read_csv(self.data_frame_path)
+        train_df, val_df = load_tabular_data(self.data_frame_path)
+        self._fit_preprocessor(train_df, full_df)
+        return train_df, val_df
+    
     def setup(self, stage: str | None = None):
         common = dict(dir_image_path=self.dir_image_path)
 
         if stage == "fit":
-            full_df = pd.read_csv(self.data_frame_path)
-            train_df, val_df = load_tabular_data(self.data_frame_path)
-            self._fit_preprocessor(train_df, full_df)
+            train_df,val_df =self.setup_preprocessing()
             self.train_dataset = ImageDataset(train_df, self.preprocessor, augment=self.aug_img_train, **common)
             self.val_dataset = ImageDataset(val_df, self.preprocessor, augment=self.aug_img_val, **common)
 

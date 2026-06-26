@@ -65,14 +65,12 @@ class TabularPreprocessor:
     """
 
     def __init__(self, categorical_cols=None, meta_cols=META_COLS,
-                 outlier_threshold: float = 4.0, eps: float = 1e-6,
-                 verbose: bool = True):
+                 outlier_threshold: float = 4.0, eps: float = 1e-6):
+        
         self.categorical_cols = list(categorical_cols) if categorical_cols else None
         self.meta_cols = set(meta_cols) 
         self.outlier_threshold = outlier_threshold
         self.eps = eps
-        self.verbose = verbose
-        self.already_print=False
         self._fitted = False
 
     # -- column discovery -------------------------------------------------
@@ -136,12 +134,10 @@ class TabularPreprocessor:
             + [1] * len(self.con_cols)
         )
         self._fitted = True
-        if self.verbose and not self.already_print:
-            self._print_fit_summary()
-            self.already_print=True
+            
         return self
 
-    def _print_fit_summary(self):
+    def print_fit_summary(self):
         """Affiche, après le fit, le nom / type / cardinalité de chaque colonne
         feature, puis chaque target avec son nombre de classes.
 
@@ -151,6 +147,9 @@ class TabularPreprocessor:
         metriques a zero, car tous ses labels sont ignores (-1) ou il n'a qu'une
         seule classe possible."""
         # field_lengths_tabular suit feature_order (cats d'abord, puis cons)
+        if not self._fitted:
+            return
+        
         card = dict(zip(self.feature_order, self.field_lengths_tabular))
         names = list(self.feature_order) + list(self.target_cols)
         width = max([len(c) for c in names] + [4])
@@ -490,6 +489,6 @@ def cache_images(data_frame: pd.DataFrame, dir_image_path: str, n_images: int | 
     cached = torch.zeros(n, 3, 256, 256)
     print("Caching images into memory...")
     for idx in tqdm(range(len(data_frame))):
-        cached[idx] = _load_image(os.path.join(dir_image_path, data_frame.iloc[idx]["image_name"]))
+        cached[idx] = _load_image(os.path.join(dir_image_path, data_frame.iloc[idx]["img_files"]))
     print("Caching completed.")
     return cached

@@ -100,6 +100,12 @@ class Tabular_Datamodule(L.LightningDataModule):
     def _compute_target_info(self):
         self.target_info = self.preprocessor.target_info
 
+    def setup_preprocessing(self):
+        full_df = pd.read_csv(self.data_frame_path)
+        train_df, val_df = load_tabular_data(self.data_frame_path)
+        self._fit_preprocessor(train_df, full_df)
+        return train_df, val_df
+    
     def _fit_preprocessor(self, train_df, full_df):
         self.preprocessor = TabularPreprocessor(
             categorical_cols=self.categorical_cols

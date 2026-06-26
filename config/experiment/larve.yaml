@@ -19,9 +19,9 @@ data:
 
 model:
   tabular:
-    ckpt_path: #runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
+    ckpt_path: runs/larve/database_impute/full_tab_pt/checkpoints/best-epoch=1299.ckpt
   image : 
-    ckpt_path: #runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
+    ckpt_path: runs/larve/database_impute/full_img_pt/checkpoints/best-epoch=871.ckpt
   multimodal: 
     ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
     hprams:

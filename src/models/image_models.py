@@ -144,9 +144,13 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
         clf_loss, clf_log_losses, clf_log_metrics = self.target_loss(out["target_logits"], targets, m, stage)
         loss = mask_loss + clf_loss
 
-        logs_losses = {f"{stage}/loss_reg": loss_reg, f"{stage}/loss_cat": loss_cat,
-                       f"{stage}/loss_mask": mask_loss, f"{stage}/loss": loss, **clf_log_losses}
+        logs_losses = {f"{stage}/loss_con_mask": loss_reg, f"{stage}/loss_cat_mask": loss_cat,
+                       f"{stage}/loss_mask": mask_loss, f"{stage}/total_loss": loss, **clf_log_losses}
         logs_metrics = {f"{stage}/mask_mse": m["mask_mse"], **clf_log_metrics}
+
+        if self.num_cat > 0:
+            for j, acc_metric in enumerate(m["cat_acc"]):
+                logs_metrics[f"{stage}/cat_acc_{j}"] = acc_metric
 
         return {"loss": loss, "logs_losses": logs_losses, "logs_metrics": logs_metrics,
                 "batch_size": features.size(0), "out": out}

@@ -315,8 +315,8 @@ class TabularModule(TargetHeadsMixin, L.LightningModule):
         clf_loss, clf_log_losses, clf_log_metrics = self.target_loss(out["target_logits"], targets, m, stage)
         total = mask_loss + clf_loss
 
-        logs_losses = {f"{stage}/loss_total": total, f"{stage}/loss_mask": mask_loss,
-                       f"{stage}/loss_con": con_loss, f"{stage}/loss_cat": cat_loss, **clf_log_losses}
+        logs_losses = {f"{stage}/total_loss": total, f"{stage}/loss_mask": mask_loss,
+                       f"{stage}/loss_con_mask": con_loss, f"{stage}/loss_cat_mask": cat_loss, **clf_log_losses}
         logs_metrics = {f"{stage}/mask_mse": m["mask_mse"], **clf_log_metrics}
         if self.num_cat > 0:
             for j, acc_metric in enumerate(m["cat_acc"]):

@@ -103,7 +103,9 @@ def ensure_datamodule_ready(dm):
     """field_lengths_tabular & target_info are only available after setup('fit').
     Build the model AFTER this. Idempotent."""
     if getattr(dm, "field_lengths_tabular", None) is None:
-        dm.setup("fit")
+        dm.setup_preprocessing()
+        dm.preprocessor.print_fit_summary()
+
     return dm
 
 
@@ -125,7 +127,7 @@ def resolve_target_weights(cfg: DictConfig):
 # ---------------------------------------------------------------------------
 #  Models (all target-agnostic; pass the SET-UP datamodule)
 # ---------------------------------------------------------------------------
-def build_imagemodule(cfg: DictConfig, dm):
+def build_imagemodule(cfg: DictConfig, dm, exclude_keys = ("target_heads.",)):
     ensure_datamodule_ready(dm)
     img_lit = ImageModule(
         field_lengths_tabular=dm.field_lengths_tabular,
@@ -135,11 +137,11 @@ def build_imagemodule(cfg: DictConfig, dm):
     )
     if cfg.model.image.ckpt_path:
         load_state_dict_exclude(img_lit, ckpt_path=cfg.model.image.ckpt_path,
-                                exclude_keys=("target_heads.",))
+                                exclude_keys=exclude_keys)
     return img_lit
 
 
-def build_tabularmodule(cfg: DictConfig, dm):
+def build_tabularmodule(cfg: DictConfig, dm, exclude_keys = ("target_heads.",)):
     ensure_datamodule_ready(dm)
     tab_lit = TabularModule(
         field_lengths_tabular=dm.field_lengths_tabular,
@@ -149,14 +151,14 @@ def build_tabularmodule(cfg: DictConfig, dm):
     )
     if cfg.model.tabular.ckpt_path:
         load_state_dict_exclude(tab_lit, ckpt_path=cfg.model.tabular.ckpt_path,
-                                exclude_keys=("target_heads.",))
+                                exclude_keys=exclude_keys)
     return tab_lit
 
 
 def build_multimodule(cfg: DictConfig, dm):
     ensure_datamodule_ready(dm)
-    img_lit = build_imagemodule(cfg, dm)
-    tab_lit = build_tabularmodule(cfg, dm)
+    img_lit = build_imagemodule(cfg, dm, exclude_keys = ("target_heads.","tabPredictorHead."))
+    tab_lit = build_tabularmodule(cfg, dm, exclude_keys = ("target_heads.","tabPredictorHead."))
 
     multi_lit = MultimodalModule(
         img_lit=img_lit,

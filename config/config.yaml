@@ -4,7 +4,7 @@ hydra:
 
 run:
   training_name: ${hydra:run.dir}  # pointe vers le même dossier
-  name: multi_img_full_always_img_no_pretrained_only_head_loss
+  name: multi_img_full_always_img_pt_nofreeze
 
 defaults:
   - modality: ???

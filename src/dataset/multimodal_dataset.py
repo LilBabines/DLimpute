@@ -136,8 +136,9 @@ class ImageTabularDatamodule(L.LightningDataModule):
     def _compute_target_info(self):
         self.target_info = self.preprocessor.target_info
 
+    
     def _fit_preprocessor(self, train_df, full_df):
-        self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols, verbose=False).fit(train_df)
+        self.preprocessor = TabularPreprocessor(categorical_cols=self.categorical_cols).fit(train_df)
         self.preprocessor.fit_targets(full_df)            # couverture complète des classes y_
         self.preprocessor.save(self.preprocessor_path)
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
@@ -148,6 +149,12 @@ class ImageTabularDatamodule(L.LightningDataModule):
         self.field_lengths_tabular = self.preprocessor.field_lengths_tabular
         self.target_info = self.preprocessor.target_info
 
+    def setup_preprocessing(self):
+        full_df = pd.read_csv(self.data_frame_path)
+        train_df, val_df = load_tabular_data(self.data_frame_path)
+        self._fit_preprocessor(train_df, full_df)
+        return train_df, val_df
+        
     def setup(self, stage: str | None = None):
         common = dict(
             dir_image_path=self.dir_image_path, cpm_aug=self.cpm_aug,
@@ -156,9 +163,8 @@ class ImageTabularDatamodule(L.LightningDataModule):
         )
 
         if stage == "fit":
-            full_df = pd.read_csv(self.data_frame_path)
-            train_df, val_df = load_tabular_data(self.data_frame_path)
-            self._fit_preprocessor(train_df, full_df)
+            train_df,val_df =self.setup_preprocessing()
+
             self.train_dataset = ImageTabularDataset(
                 train_df, self.preprocessor, aug=self.aug_img_train, image_sampling="random", **common)
             self.val_dataset = ImageTabularDataset(

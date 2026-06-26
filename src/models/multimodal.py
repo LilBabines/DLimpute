@@ -210,6 +210,7 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         log_losses_multi = {
             f"{stage}/loss_mask": mask_loss,
             f"{stage}/loss_con_mask": con_loss,
+            f"{stage}/loss_cat_mask": cat_loss,
             f"{stage}/loss_clip": contrastive_loss,
             f"{stage}/total_loss": total,
             **clf_log_losses,
