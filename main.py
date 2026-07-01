@@ -57,17 +57,19 @@ def main(cfg: DictConfig):
     # checkpoint plutôt que la dernière époque, ajoute ckpt_path="best" si ta
     # fonction impute_dataframe le transmet à trainer.predict.
     datamodule.setup("predict")
-    df_imputed = impute_dataframe(
+    result = impute_dataframe(
         datamodule, ltg_module, trainer,
         n_mc=100,
         con_max_std=None,
         cat_min_agreement=None,
     )
 
-    df_confidence = df_imputed.attrs["confidence"]
-    df_imputed.to_csv(out + "/predict_imputation.csv", index=False)
-    df_confidence.to_csv(out + "/confidence_imputation.csv", index=False)
-    print("Wrote:", out + "/predict_imputation.csv", "and confidence_imputation.csv")
+    results = result if isinstance(result, dict) else {modality: result}
+    for name, df in results.items():
+        df.to_csv(f"{out}/predict_imputation_{name}.csv", index=False)
+        if "confidence" in df.attrs:
+            df.attrs["confidence"].to_csv(f"{out}/confidence_imputation_{name}.csv", index=False)
+        print("Wrote:", f"{out}/predict_imputation_{name}.csv")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ image:
     lr : 1.0e-04            # tête de reconstruction neuve
     lr_backbone : 1.0e-05   # backbone ViT pré-entraîné
     weight_decay : 1.0e-02
-    backbone_name: vit_small_patch32_224
+    backbone_name: vit_small_patch16_224
 
   ckpt_path: #runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
 
@@ -24,7 +24,7 @@ image:
       saturation: 0.2
       hue: 0.2
 
-    random_grayscale: 0.5
+    random_grayscale: 0.2
 
     normalize:
       mean: [0.485, 0.456, 0.406]

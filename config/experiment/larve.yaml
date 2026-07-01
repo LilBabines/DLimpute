@@ -2,7 +2,7 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/20_fold_spceies_level/dataset_fold_${hydra:job.num}.csv
+    data_frame_path: datasets/larve/20_fold_spceies_level/dataset_fold_0.csv
     dir_image_path: datasets/larve/database_impute/images_pt
     cpm_aug: 0.5
     unif_aug_p: 0.5
@@ -18,16 +18,16 @@ data:
 
 model:
   tabular:
-    ckpt_path: runs/larve/20_fold_spceies_level/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
+    ckpt_path:  # runs/larve/20_fold_spceies_level/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
   image :
-    ckpt_path: runs/larve/20_fold_spceies_level/image_pretraining/checkpoints/best.ckpt
+    ckpt_path: #runs/larve/20_fold_spceies_level/image_pretraining/checkpoints/best.ckpt
   multimodal:
-    ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
+    ckpt_path: 
     hprams:
       lr: 1.0e-04              # fusion (modules neufs)
       lr_backbone: 1.0e-05     # encodeurs img_lit / tab_lit
       weight_decay: 1.0e-05
-      modality_dropout: 0.3    # lignes image-only pour forcer la branche image
+      modality_dropout: 0.5   # lignes image-only pour forcer la branche image
       mask_fusion_attn: True  # self-attn de fusion sans masque (comportement d'origine)
       lambda_classif: 1
       lambda_recon: 1

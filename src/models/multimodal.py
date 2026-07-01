@@ -11,7 +11,7 @@ from typing import Any, List, Tuple, Dict, Optional
 
 from src.models.tabular_models import Block, TabularMaskPredictorHead
 from src.models.utils import CLIPLoss, MLP, TargetHeadsMixin, build_token_attention_mask
-from src.dataset.predict_utils import predict_with_mc, enable_mc_dropout
+from src.dataset.predict_utils import predict_with_mc, predict_multi_with_mc, enable_mc_dropout
 
 from contextlib import nullcontext
 
@@ -271,18 +271,25 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
 
     def predict_step(self, batch, batch_idx):
         x_image, x_tab, mask = batch
-        # nan_mask = torch.isnan(x_tab)
         n_mc = getattr(self, "n_mc", 1)
         if n_mc > 1:
             enable_mc_dropout(self)
 
-        def _forward():
-            out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
-            out_img = self.img_lit(x_image)["tokens"]
-            attn_mask = build_token_attention_mask(mask) if self.hparams.mask_fusion_attn else None
-            return self.forward(out_tab, out_img[:, 1:, :], attn_mask=attn_mask)
+        attn_mask = build_token_attention_mask(mask) if self.hparams.mask_fusion_attn else None
 
-        return predict_with_mc(_forward, x_tab, mask, self.num_cat, self.num_con, n_mc)
+        # encodeurs calculés UNE fois par passe MC ; les trois têtes partagent ce contexte.
+        def encode():
+            tab_out = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())  # dict: tokens + con/cat
+            img_out = self.img_lit(x_image)                                      # dict: tokens + con/cat
+            return tab_out, img_out
+
+        head_fns = {
+            "multimodal": lambda ctx: self.forward(ctx[0]["tokens"], ctx[1]["tokens"][:, 1:, :], attn_mask=attn_mask),
+            "image":      lambda ctx: ctx[1],   # tête image (con/cat déjà dans la sortie de img_lit)
+            "tabular":    lambda ctx: ctx[0],   # tête tabulaire (con/cat déjà dans la sortie de tab_lit)
+        }
+
+        return predict_multi_with_mc(encode, head_fns, x_tab, mask, self.num_cat, self.num_con, n_mc)
 
     def _log_r2_and_clear(self, stage):
         buf = self._reg_buf[stage[0:2]]

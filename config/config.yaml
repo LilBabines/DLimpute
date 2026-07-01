@@ -2,12 +2,12 @@ hydra:
   run:
     dir: runs/larve/20_fold_spceies_level/${run.name}
   sweep:
-    dir: runs/larve/20_fold_spceies_level/multimodal_pt_new_param
+    dir: runs/larve/20_fold_spceies_level/image
     subdir: fold_${hydra:job.num}   # multirun : un dossier par fold (0..19)
 
 run:
   training_name: ${hydra:runtime.output_dir}  # vrai dossier de sortie du job (single OU multirun)
-  name: image_pretraining                                # nom du run simple ; override si besoin
+  name: predict                                # nom du run simple ; override si besoin
 
 defaults:
   - modality: ???

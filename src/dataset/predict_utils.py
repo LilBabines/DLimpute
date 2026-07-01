@@ -150,6 +150,51 @@ def predict_with_mc(
     return mc_aggregate(mc_preds, nan_mask, num_cat, num_con)
 
 
+def predict_multi_with_mc(
+    encode_fn,
+    head_fns: dict,
+    features: torch.Tensor,
+    nan_mask: torch.Tensor,
+    num_cat: int,
+    num_con: int,
+    n_mc: int = 1,
+):
+    """Comme ``predict_with_mc`` mais pour PLUSIEURS têtes partageant les encodeurs.
+
+    encode_fn() -> contexte partagé (ex: tokens tabulaires + sortie image),
+                   recalculé à CHAQUE passe MC (dropout actif dessus).
+    head_fns    : {nom: ctx -> dict avec 'con_mask_pred' / 'cat_mask_pred'}.
+
+    Les encodeurs ne tournent donc qu'une fois par passe (au lieu d'une fois par
+    tête). Retour : {nom: même format que predict_with_mc}
+      - n_mc <= 1 : {nom: (B, T)}
+      - n_mc  > 1 : {nom: ((B, T) result, (B, T) confidence)}
+    """
+    names = list(head_fns.keys())
+
+    if n_mc <= 1:
+        ctx = encode_fn()
+        out = {}
+        for name in names:
+            o = head_fns[name](ctx)
+            out[name] = reconstruct(
+                features, o["con_mask_pred"], o["cat_mask_pred"], nan_mask, num_cat, num_con,
+            )
+        return out
+
+    mc = {name: [] for name in names}
+    for _ in range(n_mc):
+        ctx = encode_fn()                       # encodeurs recalculés une seule fois par passe
+        for name in names:
+            o = head_fns[name](ctx)
+            preds, _ = reconstruct_raw(
+                o["con_mask_pred"], o["cat_mask_pred"], nan_mask, num_cat, num_con,
+            )
+            mc[name].append(preds)
+
+    return {name: mc_aggregate(torch.stack(mc[name]), nan_mask, num_cat, num_con) for name in names}
+
+
 def impute_dataframe(
     datamodule: L.LightningDataModule,
     model: L.LightningModule,
@@ -172,6 +217,19 @@ def impute_dataframe(
         enable_mc_dropout(model)
  
     batches = trainer.predict(model, dataloaders=datamodule, ckpt_path="best")
+
+    # Multi-modalités : chaque batch est un dict {modality: result} -> un DataFrame par clé.
+    if len(batches) > 0 and isinstance(batches[0], dict):
+        keys = list(batches[0].keys())
+        return {
+            k: _assemble_imputation(datamodule, [b[k] for b in batches], n_mc,
+                                    con_max_std, cat_min_agreement)
+            for k in keys
+        }
+    return _assemble_imputation(datamodule, batches, n_mc, con_max_std, cat_min_agreement)
+
+
+def _assemble_imputation(datamodule, batches, n_mc, con_max_std, cat_min_agreement):
  
     if n_mc <= 1:
         imputed = torch.cat(batches, dim=0).numpy()       # (N, H) preprocessed space
@@ -231,4 +289,3 @@ def impute_dataframe(
         df_out.attrs["confidence"] = df_conf
  
     return df_out
-
