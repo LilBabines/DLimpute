@@ -1,7 +1,10 @@
 multimodal:
   hprams :
-    lr:  0.00001
-    weight_decay:  0.00001
+    lr:  1.0e-04            # modules de fusion neufs (encodeur multi, prédicteur, projecteurs)
+    lr_backbone:  1.0e-05   # encodeurs pré-entraînés img_lit / tab_lit
+    weight_decay:  1.0e-05
+    modality_dropout:  0.3  # fraction de lignes rendues image-only (force la cross-attn)
+    mask_fusion_attn:  false # masque d'attention dans la self-attn de fusion (off = comportement d'origine)
     multimodal_embedding_dim:  512
     multimodal_transformer_num_layers:  2
     projection_dim:  128

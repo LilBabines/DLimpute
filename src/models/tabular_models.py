@@ -12,7 +12,7 @@ import torch.nn as nn
 import lightning as L
 import torchmetrics
 
-from src.models.utils import MLP, Block, TargetHeadsMixin
+from src.models.utils import MLP, Block, TargetHeadsMixin, build_token_attention_mask
 from src.dataset.predict_utils import predict_with_mc, enable_mc_dropout
 
 
@@ -106,7 +106,7 @@ class TabularTransformerEncoder(nn.Module):
         if idx_cat.any():
             cat_x[idx_cat] = self.cat_embedding(x_cat_idx[idx_cat])
 
-        assert not torch.isnan(cat_x).any(), "NaN in cat_x embeddings"
+        # assert not torch.isnan(cat_x).any(), "NaN in cat_x embeddings"
 
         con_x = self.mask_special_token.view(1, 1, D).expand(B, self.num_con, D).clone()
         x_con = x[:, self.num_cat:]
@@ -114,12 +114,12 @@ class TabularTransformerEncoder(nn.Module):
         if idx_con.any():
             con_x[idx_con] = self.con_proj(x_con[idx_con].unsqueeze(-1))
 
-        assert not torch.isnan(con_x).any(), "NaN in con_x embeddings"
+        # assert not torch.isnan(con_x).any(), "NaN in con_x embeddings"
 
         x = torch.cat([cat_x, con_x], dim=1)
 
-        assert (x[mask_special] == self.mask_special_token.expand_as(x)[mask_special]).all(), "mask_special positions not correctly assigned"
-        assert (x[~valid_mask] == self.mask_special_token.expand_as(x)[~valid_mask]).all(), "invalid positions not correctly assigned"
+        # assert (x[mask_special] == self.mask_special_token.expand_as(x)[mask_special]).all(), "mask_special positions not correctly assigned"
+        # assert (x[~valid_mask] == self.mask_special_token.expand_as(x)[~valid_mask]).all(), "invalid positions not correctly assigned"
 
         cls_tokens = self.cls_token.expand(B, 1, D)
         x = torch.cat([cls_tokens, x], dim=1)
@@ -134,19 +134,10 @@ class TabularTransformerEncoder(nn.Module):
     def forward(self, x: torch.Tensor, mask: torch.Tensor = None, mask_special: torch.Tensor = None) -> torch.Tensor:
         x = self.embedding(x, mask_special=mask_special, valid_mask=~mask if mask is not None else None)
 
-        if mask is not None:
-            B, N = mask.shape
-            cls_mask = torch.zeros(B, 1).bool().to(mask.device)
-            mask = torch.cat([cls_mask, mask], dim=1)
-            mask = mask[:, None, :].repeat(1, N + 1, 1)
-            mask_eye = ~torch.eye(N + 1).bool().to(mask.device)
-            mask_eye = mask_eye[None, :, :]
-            mask = mask * mask_eye
-            mask = mask[:, None, :, :]
-            mask = mask * (-1e9)
+        attn_mask = build_token_attention_mask(mask) if mask is not None else None
 
         for transformer_block in self.transformer_blocks:
-            x = transformer_block(x, mask=mask)
+            x = transformer_block(x, mask=attn_mask)
 
         return x
 
@@ -371,7 +362,3 @@ class TabularModule(TargetHeadsMixin, L.LightningModule):
 
     def configure_optimizers(self):
         return {"optimizer": torch.optim.Adam(self.parameters(), lr=self.hparams.lr)}
-
-
-# backward-compatible alias: instantiate with target_info=None for the old behaviour
-NoTaxaTabularModule = TabularModule

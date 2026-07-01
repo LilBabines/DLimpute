@@ -1,20 +1,22 @@
 image:
   hprams :
-    lr : 0.00001
+    lr : 1.0e-04            # tête de reconstruction neuve
+    lr_backbone : 1.0e-05   # backbone ViT pré-entraîné
+    weight_decay : 1.0e-02
     backbone_name: vit_small_patch32_224
 
   ckpt_path: #runs/larve/image/new_way_perfect__/checkpoints/best-epoch=0.ckpt
 
-  transforms : 
+  transforms :
     random_resized_crop:
       size: [224, 224]
-      scale: [0.6, 1.0]
+      scale: [0.8, 1.0]
 
     resize:
       size: [224, 224]
-      
+
     random_vertical_flip: 0.5
-    random_horizontal_flip: 0.5
+    random_horizontal_flip: 0
 
     color_jitter:
       brightness: 0.2

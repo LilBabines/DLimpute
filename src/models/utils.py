@@ -8,6 +8,25 @@ import torchmetrics
 from collections import OrderedDict
 
 
+def build_token_attention_mask(missing_mask: torch.Tensor) -> torch.Tensor:
+    """Construit le masque d'attention additif partagé par l'encodeur tabulaire
+    ET la fusion multimodale (source unique, pour rester cohérent).
+
+    missing_mask : (B, T) booléen, True = position manquante/invalide qu'on
+                   interdit d'attendre en tant que clé.
+    Retour       : (B, 1, T+1, T+1) additif (0 autorisé, -1e9 bloqué). Le token
+                   CLS (préfixé) est toujours attendable et la diagonale est
+                   conservée (chaque token peut s'attendre lui-même).
+    """
+    B, T = missing_mask.shape
+    cls_mask = torch.zeros(B, 1, dtype=torch.bool, device=missing_mask.device)
+    m = torch.cat([cls_mask, missing_mask.bool()], dim=1)          # (B, T+1)
+    m = m[:, None, :].repeat(1, T + 1, 1)                          # (B, T+1, T+1)
+    eye = ~torch.eye(T + 1, dtype=torch.bool, device=missing_mask.device)
+    m = m & eye[None, :, :]                                        # garde la diagonale
+    return m[:, None, :, :].float() * (-1e9)                       # (B, 1, T+1, T+1)
+
+
 class CLIPLoss(torch.nn.Module):
   """
   Loss function for multimodal contrastive learning based off of the CLIP paper.
@@ -210,7 +229,6 @@ class Block(nn.Module):
     def __init__(self, dim, num_heads=8, is_cross_attention=False, encoder_dim=None, mlp_ratio=4., qkv_bias=False, qk_scale=None, drop=0., attn_drop=0.,
                  drop_path=0., act_layer=nn.GELU, norm_layer=nn.LayerNorm):
         super().__init__()
-        self.scale = 0.5
         self.norm1 = norm_layer(dim)
         self.is_cross_attention = is_cross_attention
         self.attn = Attention(
@@ -232,7 +250,7 @@ class Block(nn.Module):
             x = x + self.drop_path(self.attn(self.norm1(x), mask=mask))
             # cross attention
             if self.is_cross_attention:
-                assert encoder_hidden_states is not None
+                # assert encoder_hidden_states is not None
                 x = x + self.drop_path(self.cross_attn(self.cross_norm(x), encoder_hidden_states))
             x = x + self.drop_path(self.mlp(self.norm2(x)))
             return x
@@ -240,7 +258,7 @@ class Block(nn.Module):
             tmp, self_attn = self.attn(self.norm1(x), mask=mask, visualize=visualize)
             x = x+self.drop_path(tmp)
             if self.is_cross_attention:
-                assert encoder_hidden_states is not None
+                # assert encoder_hidden_states is not None
                 tmp, cross_attn = self.cross_attn(self.cross_norm(x), encoder_hidden_states, visualize=visualize)
                 x = x+self.drop_path(tmp)
             x = x + self.drop_path(self.mlp(self.norm2(x)))

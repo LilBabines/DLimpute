@@ -15,7 +15,9 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
     """Image module: reconstruct tabular features from the image (imputation)
     + (optional) classification targets driven by ``target_info``."""
 
-    def __init__(self, lr: float = 1e-5,
+    def __init__(self, lr: float = 1e-4,
+                 lr_backbone: float = 1e-5,
+                 weight_decay: float = 1e-2,
                  field_lengths_tabular=[1]*30,
                  backbone_name="vit_small_patch32_224",
                  target_info=None, target_weights: Optional[dict] = None):
@@ -26,14 +28,16 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
         self.embedding_dim = self.backbone.num_features
 
         self.tabPredictorHead = ImageMaskPredictorHead(
-            field_lengths_tabular=field_lengths_tabular, input_dim=2 * self.embedding_dim,
+            field_lengths_tabular=field_lengths_tabular, input_dim=self.embedding_dim,
         )
         self.num_cat = self.tabPredictorHead.num_cat
         self.num_con = self.tabPredictorHead.num_con
 
         self.lr = lr
+        self.lr_backbone = lr_backbone
+        self.weight_decay = weight_decay
         self.n_mc = 1
-        self.reg_loss_fn = torch.nn.SmoothL1Loss()
+        self.reg_loss_fn = torch.nn.MSELoss()
         self.cls_loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-1)
 
         self.target_weights = target_weights or {}
@@ -67,7 +71,7 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
         return loss
 
     def _cat_mask_loss(self, y_true, y_pred_list, mask, stage: str):
-        total_loss = 0.0
+        total_loss = torch.tensor(0.0, device=y_true.device)
         total_count = 0
         cat_acc_modules = self.stage_metrics[stage[0:2]]["cat_acc"]
         for j in range(self.num_cat):
@@ -76,8 +80,8 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
                 continue
             target = y_true[idx, j].long()
             pred = y_pred_list[j][idx]
-            total_loss += self.cls_loss_fn(pred, target)
-            total_count += idx.sum()
+            total_loss = total_loss + self.cls_loss_fn(pred, target)
+            total_count += 1                       # moyenne par champ (cohérent avec le tabulaire)
             cat_acc_modules[j].update(pred, target)
         if total_count == 0:
             return torch.tensor(0.0, device=y_true.device)
@@ -110,9 +114,11 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
 
     def forward(self, x) -> Dict[str, torch.Tensor]:
         tokens = self.backbone.forward_features(x)      # B, N+1, D
-        z_cls = tokens[:, 0, :]
-        z_reg = tokens[:, 1:, :].mean(dim=1)
-        y_con, y_cat = self.tabPredictorHead(torch.cat([z_cls, z_reg], dim=1))
+        z_cls = tokens[:, 0, :]                          # reservé au CLIP / classif
+        z_reg = tokens[:, 1:, :].mean(dim=1)             # moyenne des patchs (mêmes tokens que la cross-attn)
+        # le head de reconstruction lit la représentation par patchs (poolée),
+        # exactement les tokens que la fusion multimodale interroge en attention.
+        y_con, y_cat = self.tabPredictorHead(z_reg)
         return {
             "tokens": tokens,
             "con_mask_pred": y_con,
@@ -186,7 +192,16 @@ class ImageModule(TargetHeadsMixin, L.LightningModule):
         return predict_with_mc(_forward, features, mask, self.num_cat, self.num_con, n_mc)
 
     def configure_optimizers(self):
-        optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, weight_decay=1e-2)
+        # LR différenciés : backbone pré-entraîné bas, tête neuve plus haut.
+        backbone_params, head_params = [], []
+        for name, p in self.named_parameters():
+            if not p.requires_grad:
+                continue
+            (backbone_params if name.startswith("backbone.") else head_params).append(p)
+        groups = [{"params": head_params, "lr": self.lr}]
+        if backbone_params:
+            groups.append({"params": backbone_params, "lr": self.lr_backbone})
+        optimizer = torch.optim.AdamW(groups, lr=self.lr, weight_decay=self.weight_decay)
         scheduler = CosineAnnealingLR(optimizer, T_max=10, eta_min=1e-6)
         return {"optimizer": optimizer, "lr_scheduler": scheduler}
 
@@ -253,14 +268,3 @@ def load_backbone_from_ckpt(ckpt_path: str, backbone: nn.Module,
         for k in unexpected_keys:
             print(k)
     print(f"Loaded backbone weights from {ckpt_path}.")
-
-
-# backward-compatible alias
-NoTaxaImageModule = ImageModule
-
-
-if __name__ == "__main__":
-    backbone = build_model_backbone("vit_small_patch16_224")
-    x = torch.randn(4, 3, 224, 224)
-    features = backbone.forward_features(x)
-    print("Backbone output shape:", features.shape)

@@ -7,8 +7,8 @@ trainer:
 callbacks:
   - _target_: lightning.pytorch.callbacks.ModelCheckpoint
     monitor: val/r2_reconstruction
-    dirpath: ${hydra:run.dir}/checkpoints
-    filename: best-{epoch}
+    dirpath: ${run.training_name}/checkpoints
+    filename: best
     save_top_k: 1
     mode: max
     save_last: true
@@ -18,10 +18,10 @@ callbacks:
   #   _target_: lightning.pytorch.callbacks.EarlyStopping
   #   monitor: val/r2_reconstruction
   #   patience: 20
-  #   mode: min
+  #   mode: max
   #   verbose: true
 
-logger :
+logger:
   tensorboard:
     name: logs
     version: tb_logs

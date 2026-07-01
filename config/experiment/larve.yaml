@@ -2,33 +2,35 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/20_fold/dataset_fold_0.csv
+    data_frame_path: datasets/larve/20_fold_spceies_level/dataset_fold_${hydra:job.num}.csv
     dir_image_path: datasets/larve/database_impute/images_pt
     cpm_aug: 0.5
     unif_aug_p: 0.5
     unif_aug_ratio: 0.2
-    batch_size: 124
+    batch_size: 248
     num_workers: 8
     preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
 
 
   taxonomy:
-
     train_genus: true
 
 
 model:
   tabular:
-    ckpt_path: #runs/larve/database_impute/full_tab_pt/checkpoints/best-epoch=1299.ckpt
+    ckpt_path: runs/larve/20_fold_spceies_level/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
   image :
-    ckpt_path: runs/larve/database_impute/full_img_pt/checkpoints/best-epoch=871.ckpt
+    ckpt_path: runs/larve/20_fold_spceies_level/image_pretraining/checkpoints/best.ckpt
   multimodal:
     ckpt_path: #runs/larve/multimodal/only_pair/checkpoints/last.ckpt
     hprams:
-      lr: 0.00001
+      lr: 1.0e-04              # fusion (modules neufs)
+      lr_backbone: 1.0e-05     # encodeurs img_lit / tab_lit
       weight_decay: 1.0e-05
+      modality_dropout: 0.3    # lignes image-only pour forcer la branche image
+      mask_fusion_attn: True  # self-attn de fusion sans masque (comportement d'origine)
       lambda_classif: 1
       lambda_recon: 1
-      lambda_clip: 0.5
-      lambda_encoders:  0
+      lambda_clip: 0.8
+      lambda_encoders:  1
       freeze_encoders: False

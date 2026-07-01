@@ -10,7 +10,7 @@ import torchmetrics
 from typing import Any, List, Tuple, Dict, Optional
 
 from src.models.tabular_models import Block, TabularMaskPredictorHead
-from src.models.utils import CLIPLoss, MLP, TargetHeadsMixin
+from src.models.utils import CLIPLoss, MLP, TargetHeadsMixin, build_token_attention_mask
 from src.dataset.predict_utils import predict_with_mc, enable_mc_dropout
 
 from contextlib import nullcontext
@@ -39,7 +39,7 @@ class MultimodalTransformerEncoder(nn.Module):
         if isinstance(m, nn.Linear) and m.bias is not None:
             m.bias.data.zero_()
 
-    def forward(self, x, image_features, visualize=False):
+    def forward(self, x, image_features, mask=None, visualize=False):
         if len(image_features.shape) == 4:
             B, C, H, W = image_features.shape
             image_features = image_features.reshape(B, C, H * W).permute(0, 2, 1)
@@ -49,12 +49,12 @@ class MultimodalTransformerEncoder(nn.Module):
 
         if not visualize:
             for transformer_block in self.transformer_blocks:
-                x = transformer_block(x, encoder_hidden_states=image_features)
+                x = transformer_block(x, encoder_hidden_states=image_features, mask=mask)
             return self.norm(x)
         else:
             attns = []
             for transformer_block in self.transformer_blocks:
-                x, attn = transformer_block(x, encoder_hidden_states=image_features, visualize=True)
+                x, attn = transformer_block(x, encoder_hidden_states=image_features, mask=mask, visualize=True)
                 attns.append(attn)
             return self.norm(x), attns
 
@@ -69,7 +69,8 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
     def __init__(self, img_lit: L.LightningModule, tab_lit: L.LightningModule,
                  field_lengths_tabular: List[int], target_info=None,
                  target_weights: Optional[dict] = None,
-                 lr: float = 1e-5, weight_decay: float = 1e-5,
+                 lr: float = 1e-4, lr_backbone: float = 1e-5, weight_decay: float = 1e-5,
+                 modality_dropout: float = 0.3, mask_fusion_attn: bool = True,
                  multimodal_embedding_dim=512, multimodal_transformer_num_layers=2,
                  projection_dim=128, temperature=0.07, lambda_0=0.5,
                  lambda_encoders=0, lambda_recon=1.0, lambda_clip=1.0,
@@ -120,8 +121,8 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         metrics.update(self.make_target_metrics())
         return metrics
 
-    def forward(self, tabular_features, image_tokens):
-        y = self.encoder_multimodal(x=tabular_features, image_features=image_tokens)
+    def forward(self, tabular_features, image_tokens, attn_mask=None):
+        y = self.encoder_multimodal(x=tabular_features, image_features=image_tokens, mask=attn_mask)
         y_cls = y[:, 0, :]
         y_tokens = y[:, 1:, :]
         con_z, cat_z = self.predictor_tabular_multi(y_tokens)
@@ -156,7 +157,7 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         return loss
 
     def _cat_mask_loss(self, x_cat, cat_pred_list, recon_mask_cat, stage):
-        total_loss = 0.0
+        total_loss = torch.tensor(0.0, device=x_cat.device)
         total_count = 0
         cat_acc_list = self.stage_metrics[stage[0:2]]["cat_acc"]
         for j in range(self.num_cat):
@@ -165,8 +166,8 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
                 continue
             target = x_cat[idx, j].long()
             pred = cat_pred_list[j][idx]
-            total_loss += self.cls_loss_fn(pred, target)
-            total_count += idx.sum()
+            total_loss = total_loss + self.cls_loss_fn(pred, target)
+            total_count += 1                       # moyenne par champ (cohérent avec le tabulaire)
             cat_acc_list[j].update(pred, target)
         if total_count == 0:
             return torch.tensor(0.0, device=x_cat.device)
@@ -176,6 +177,17 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         # agnostic batch: (x_image, x_tabular, mask_special, mask, targets)
         x_image, x_tabular, mask_special_tabular, mask_tabular = batch[0], batch[1], batch[2], batch[3]
         targets = batch[4] if len(batch) > 4 else {}
+
+        # --- modality dropout (train only) : pour une fraction des lignes on
+        #     masque TOUTES les features tabulaires -> ces lignes deviennent
+        #     image-only, ce qui force la cross-attention image a porter le
+        #     signal de reconstruction (contre le modality collapse).
+        drop = torch.zeros(x_tabular.size(0), dtype=torch.bool, device=x_tabular.device)
+        if self.training and self.hparams.modality_dropout > 0:
+            drop = torch.rand(x_tabular.size(0), device=x_tabular.device) < self.hparams.modality_dropout
+            if drop.any():
+                mask_special_tabular = mask_special_tabular.clone()
+                mask_special_tabular[drop] = True          # toutes les positions -> mask token
 
         valid_mask = ~torch.isnan(x_tabular)
         img_batch = (x_image, x_tabular, valid_mask, targets)
@@ -189,7 +201,13 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         loss_total_img = out_img.get("loss", torch.tensor(0.0, device=x_image.device))
         loss_total_tab = out_tab.get("loss", torch.tensor(0.0, device=x_image.device))
 
-        out_multi = self.forward(out_tab["out"]["tokens"], out_img["out"]["tokens"][:, 1:, :])
+        # masque d'attention de fusion : OFF par défaut. Les tokens entrant dans
+        # la fusion sont deja contextualises par l'encodeur tabulaire (une position
+        # manquante porte l'estimation d'imputation, pas un token vide), donc on
+        # laisse tout s'attendre. Mettre mask_fusion_attn=True pour le comportement
+        # aligne sur l'encodeur tabulaire (ne pas lire les positions manquantes).
+        attn_mask = build_token_attention_mask(mask_tabular) if self.hparams.mask_fusion_attn else None
+        out_multi = self.forward(out_tab["out"]["tokens"], out_img["out"]["tokens"][:, 1:, :], attn_mask=attn_mask)
 
         m = self.stage_metrics[stage[0:2]]
         con_loss = self._con_mask_loss(x_tabular[:, self.num_cat:], out_multi["con_mask_pred"], out_tab["recon_mask_con"], stage)
@@ -198,9 +216,15 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
 
         clf_loss, clf_log_losses, clf_log_metrics = self.target_loss(out_multi["target_logits"], targets, m, stage)
 
-        z_img = self.projector_cls_imaging(out_img["out"]["tokens"][:, 0, :])
-        z_tab = self.projector_tabular(out_tab["out"]["tokens"][:, 0, :])
-        contrastive_loss, _, _ = self.criterion_contrastive(z_img, z_tab)
+        # CLIP uniquement sur les lignes bimodales : une ligne image-only n'a pas
+        # de representation tabulaire informative a aligner.
+        keep = ~drop
+        if keep.sum() > 1:
+            z_img = self.projector_cls_imaging(out_img["out"]["tokens"][keep, 0, :])
+            z_tab = self.projector_tabular(out_tab["out"]["tokens"][keep, 0, :])
+            contrastive_loss, _, _ = self.criterion_contrastive(z_img, z_tab)
+        else:
+            contrastive_loss = x_image.new_zeros(())
 
         total = self.hparams.lambda_classif * clf_loss
         total += self.hparams.lambda_recon * mask_loss
@@ -255,7 +279,8 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         def _forward():
             out_tab = self.tab_lit(x_tab, mask=mask, mask_special=mask.clone())["tokens"]
             out_img = self.img_lit(x_image)["tokens"]
-            return self.forward(out_tab, out_img[:, 1:, :])
+            attn_mask = build_token_attention_mask(mask) if self.hparams.mask_fusion_attn else None
+            return self.forward(out_tab, out_img[:, 1:, :], attn_mask=attn_mask)
 
         return predict_with_mc(_forward, x_tab, mask, self.num_cat, self.num_con, n_mc)
 
@@ -279,10 +304,24 @@ class MultimodalModule(TargetHeadsMixin, L.LightningModule):
         self._log_r2_and_clear("val")
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.hparams.lr)
-        plateau = ReduceLROnPlateau(optimizer, mode="min", factor=0.75, patience=5, min_lr=1e-6)
+        # LR différenciés : encodeurs pré-entraînés (img_lit / tab_lit) à lr_backbone,
+        # modules de fusion neufs (encodeur multimodal, prédicteur, projecteurs,
+        # têtes cibles) à lr, plus élevé pour qu'ils se forment vraiment.
+        backbone_params, fusion_params = [], []
+        for name, p in self.named_parameters():
+            if not p.requires_grad:
+                continue
+            if name.startswith("img_lit.") or name.startswith("tab_lit."):
+                backbone_params.append(p)
+            else:
+                fusion_params.append(p)
+        groups = [{"params": fusion_params, "lr": self.hparams.lr}]
+        if backbone_params:
+            groups.append({"params": backbone_params, "lr": self.hparams.lr_backbone})
+        optimizer = torch.optim.AdamW(groups, lr=self.hparams.lr, weight_decay=self.hparams.weight_decay)
+        plateau = ReduceLROnPlateau(optimizer, mode="max", factor=0.75, patience=50, min_lr=1e-6)
         return {
             "optimizer": optimizer,
-            "lr_scheduler": {"scheduler": plateau, "monitor": "val/total_loss",
+            "lr_scheduler": {"scheduler": plateau, "monitor": "val/r2_reconstruction",
                              "interval": "epoch", "frequency": 1, "name": "plateau"},
         }

@@ -43,7 +43,14 @@ def main(cfg: DictConfig):
     # build_module charge déjà un ckpt si cfg.model.<modality>.ckpt_path est défini.
     datamodule = build_datamodule(cfg, modality)
     ltg_module = build_module(cfg, modality, datamodule)
-    trainer.fit(ltg_module, datamodule=datamodule)
+    
+
+    try:
+    
+        trainer.fit(ltg_module, datamodule=datamodule)
+
+    except KeyboardInterrupt:
+        print("\n[CTRL+C] time to impute with best weights")
 
     # ---------------------------------------------------------------- IMPUTE
     # On impute avec les poids entraînés (en mémoire). Pour forcer le meilleur
