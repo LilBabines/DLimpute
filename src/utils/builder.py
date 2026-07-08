@@ -157,8 +157,8 @@ def build_tabularmodule(cfg: DictConfig, dm, exclude_keys = ("target_heads.",)):
 
 def build_multimodule(cfg: DictConfig, dm):
     ensure_datamodule_ready(dm)
-    img_lit = build_imagemodule(cfg, dm, exclude_keys = ("target_heads."))
-    tab_lit = build_tabularmodule(cfg, dm, exclude_keys = ("target_heads."))
+    img_lit = build_imagemodule(cfg, dm, exclude_keys = ())
+    tab_lit = build_tabularmodule(cfg, dm, exclude_keys = ())
 
     multi_lit = MultimodalModule(
         img_lit=img_lit,

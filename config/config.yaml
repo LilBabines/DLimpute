@@ -2,7 +2,7 @@ hydra:
   run:
     dir: runs/larve/20_fold_spceies_level/${run.name}
   sweep:
-    dir: runs/larve/20_fold_spceies_level/image
+    dir: runs/larve/20_fold_spceies_level/multimodal
     subdir: fold_${hydra:job.num}   # multirun : un dossier par fold (0..19)
 
 run:

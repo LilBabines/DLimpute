@@ -45,12 +45,10 @@ def main(cfg: DictConfig):
     ltg_module = build_module(cfg, modality, datamodule)
     
 
-    try:
-    
-        trainer.fit(ltg_module, datamodule=datamodule)
 
-    except KeyboardInterrupt:
-        print("\n[CTRL+C] time to impute with best weights")
+    
+    trainer.fit(ltg_module, datamodule=datamodule)
+
 
     # ---------------------------------------------------------------- IMPUTE
     # On impute avec les poids entraînés (en mémoire). Pour forcer le meilleur

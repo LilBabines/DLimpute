@@ -1,0 +1,11 @@
+raw_path: raw/larve/full_with_images_species_level.csv
+mask_template: datasets/larve/20_fold_spceies_level/test_mask_fold_{fold}.csv
+out_root: runs/larve/20_fold_spceies_level        # -> {out_root}/{method}/fold_{fold}/...
+n_folds: 20
+methods: [taxonomic] #missforest, mice, knn, 
+n_estimators: 200      # missforest : plus d'arbres = plus stable
+max_iter: 10           # missforest & mice
+n_neighbors: 10        # knn
+random_state: 0
+verbose: true
+taxo_cols: [y_genus, y_family]

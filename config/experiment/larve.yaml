@@ -7,7 +7,7 @@ data:
     cpm_aug: 0.5
     unif_aug_p: 0.5
     unif_aug_ratio: 0.2
-    batch_size: 248
+    batch_size: 124
     num_workers: 8
     preprocessor_path: ${hydra:runtime.output_dir}/preprocessor.pkl
 
@@ -18,9 +18,9 @@ data:
 
 model:
   tabular:
-    ckpt_path:  # runs/larve/20_fold_spceies_level/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
+    ckpt_path:  runs/larve/20_fold_spceies_level/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
   image :
-    ckpt_path: #runs/larve/20_fold_spceies_level/image_pretraining/checkpoints/best.ckpt
+    ckpt_path: runs/larve/20_fold_spceies_level/image/fold_${hydra:job.num}/checkpoints/best.ckpt
   multimodal:
     ckpt_path: 
     hprams:

@@ -88,15 +88,16 @@ class PredictImageTabularDataset(Dataset):
         self.aug = aug
         self.image_sampling = image_sampling
 
+    def _get_image(self, idx: int):
+        img_id = _pick(self.per_row_idx[idx], self.image_sampling)
+        image = self.cached_images[img_id].clone()
+        return self.aug(image) if self.aug is not None else image
+    
     def __len__(self) -> int:
         return len(self.data_frame)
 
     def __getitem__(self, idx: int):
-        img_id = _pick(self.per_row_idx[idx], self.image_sampling)
-        image = self.cached_images[img_id].clone()
-        if self.aug is not None:
-            image = self.aug(image)
-        return image, self.features[idx], self.mask[idx]
+        return self._get_image(idx), self.features[idx], self.mask[idx]
 
 
 class ImageTabularDatamodule(L.LightningDataModule):
