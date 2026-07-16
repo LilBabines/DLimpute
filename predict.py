@@ -1,5 +1,5 @@
 import torch
-from src.dataset.predict_utils import impute_dataframe
+from src.dataset.predict_utils import impute_from_config, load_best_weights
 from src.utils.builder import (
     build_trainer,
     build_multi_datamodule, build_image_datamodule, build_tabular_datamodule,
@@ -29,6 +29,7 @@ def build_module(cfg: DictConfig, modality: str, dm):
         return build_tabularmodule(cfg, dm)
     raise Exception(f"Modality not implemented : {modality}")
 
+
 @hydra.main(version_base="1.3", config_path="config", config_name="config")
 def main(cfg: DictConfig):
     out = HydraConfig.get().runtime.output_dir
@@ -38,33 +39,16 @@ def main(cfg: DictConfig):
 
     trainer = build_trainer(cfg)
 
-    # ----------------------------------------------------------------- TRAIN
-    # build_module charge déjà un ckpt si cfg.model.<modality>.ckpt_path est défini.
+    # ------------------------------------------------------------- NO TRAIN
+    # build_module charge le ckpt via cfg.model.<modality>.ckpt_path -> le module
+    # tient déjà les poids voulus (pas de fit ici).
     datamodule = build_datamodule(cfg, modality)
     ltg_module = build_module(cfg, modality, datamodule)
 
     # ---------------------------------------------------------------- IMPUTE
-    # On impute avec les poids entraînés (en mémoire). Pour forcer le meilleur
-    # checkpoint plutôt que la dernière époque, ajoute ckpt_path="best" si ta
-    # fonction impute_dataframe le transmet à trainer.predict.
-    datamodule.setup("predict")
-    result = impute_dataframe(
-        datamodule, ltg_module, trainer,
-        n_mc=100,
-        con_max_std=None,
-        cat_min_agreement=None,
-    )
+    load_best_weights(trainer, ltg_module)   # no-op sans fit -> garde les poids du builder
+    impute_from_config(cfg.prediction, datamodule, ltg_module, out, modality, trainer=trainer)
 
-    results = result if isinstance(result, dict) else {modality: result}
-    for name, df in results.items():
-        df.to_csv(f"{out}/predict_imputation_{name}.csv", index=False)
-        if "confidence" in df.attrs:
-            df.attrs["confidence"].to_csv(f"{out}/confidence_imputation_{name}.csv", index=False)
-        print("Wrote:", f"{out}/predict_imputation_{name}.csv")
 
 if __name__ == "__main__":
-
     main()
-    
-
-

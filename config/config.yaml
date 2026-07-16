@@ -1,16 +1,17 @@
 hydra:
   run:
-    dir: runs/larve/20_fold_spceies_level/${run.name}
+    dir: runs/larve/20_fold_corr/${run.name}
   sweep:
-    dir: runs/larve/20_fold_spceies_level/multimodal
+    dir: runs/larve/20_fold_corr/multimodal
     subdir: fold_${hydra:job.num}   # multirun : un dossier par fold (0..19)
 
 run:
   training_name: ${hydra:runtime.output_dir}  # vrai dossier de sortie du job (single OU multirun)
-  name: predict                                # nom du run simple ; override si besoin
+  name: multimodal_predict_lastweight_agreagateimages                                # nom du run simple ; override si besoin
 
 defaults:
   - modality: ???
   - trainer
+  - prediction
   - _self_
   - experiment: ???

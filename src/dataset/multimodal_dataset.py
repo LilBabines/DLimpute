@@ -1,7 +1,9 @@
 import random
 
 import lightning as L
+import numpy as np
 import pandas as pd
+import torch
 from torch.utils.data import DataLoader, Dataset
 
 from src.dataset.utils import (
@@ -77,27 +79,65 @@ class ImageTabularDataset(Dataset):
 
 
 class PredictImageTabularDataset(Dataset):
-    """Prediction counterpart (no targets). Same 1..N-images handling."""
+    """Prediction counterpart (no targets).
+
+    Unlike training (which samples ONE image per row), prediction **explodes**
+    the rows: one dataset item per (row, image) pair -- same tabular features,
+    one image each. ``aggregate_index[i]`` gives the original row position of
+    item ``i`` so the per-image imputations can be re-unified afterwards
+    (see ``_aggregate_over_images`` in predict_utils). This lets us run MC-dropout
+    inference on EVERY image of a row and pool the results, instead of betting on
+    a single random image.
+
+    A row with no image still yields exactly one item (blank image) so every row
+    stays represented and row alignment is preserved.
+
+    __getitem__ -> (image, feature, mask)
+    """
 
     def __init__(self, data_frame, preprocessor: TabularPreprocessor, dir_image_path,
-                 aug=None, image_col: str | None = None, image_sampling: str = "first"):
+                 aug=None, image_col: str | None = None, explode: bool = True):
         self.data_frame = data_frame
+        # features / mask stay PER-ROW; items index into them via item_row
         self.features, self.mask, _ = load_features(data_frame, preprocessor)
-        unique_paths, self.per_row_idx, _ = build_image_index(data_frame, image_col)
+        unique_paths, per_row_idx, _ = build_image_index(data_frame, image_col)
         self.cached_images = cache_image_paths(unique_paths, dir_image_path)
         self.aug = aug
-        self.image_sampling = image_sampling
+        self.explode = explode
 
-    def _get_image(self, idx: int):
-        img_id = _pick(self.per_row_idx[idx], self.image_sampling)
-        image = self.cached_images[img_id].clone()
-        return self.aug(image) if self.aug is not None else image
-    
+        item_row, item_img = [], []
+        if explode:
+            # one item per (row, image); rows without image -> one item, img -1
+            for r, ids in enumerate(per_row_idx):
+                if len(ids) == 0:
+                    item_row.append(r); item_img.append(-1)
+                else:
+                    for g in ids:
+                        item_row.append(r); item_img.append(g)
+        else:
+            # one item per ROW (first image); used by the conditional imputer
+            for r, ids in enumerate(per_row_idx):
+                item_row.append(r); item_img.append(ids[0] if len(ids) else -1)
+
+        self.item_row = np.asarray(item_row, dtype=np.int64)
+        self.item_img = np.asarray(item_img, dtype=np.int64)
+        # aggregate_index is only meaningful (and read by the marginal imputer) when exploded
+        self.aggregate_index = self.item_row if explode else None
+
+        self._blank = torch.zeros_like(self.cached_images[0]) if len(self.cached_images) else None
+
     def __len__(self) -> int:
-        return len(self.data_frame)
+        return len(self.item_row)
+
+    def _get_image(self, g: int):
+        if g < 0:
+            return self._blank.clone()
+        image = self.cached_images[g].clone()
+        return self.aug(image) if self.aug is not None else image
 
     def __getitem__(self, idx: int):
-        return self._get_image(idx), self.features[idx], self.mask[idx]
+        r = int(self.item_row[idx])
+        return self._get_image(int(self.item_img[idx])), self.features[r], self.mask[r]
 
 
 class ImageTabularDatamodule(L.LightningDataModule):

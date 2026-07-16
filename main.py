@@ -1,5 +1,5 @@
 import torch
-from src.dataset.predict_utils import impute_dataframe
+from src.dataset.predict_utils import impute_from_config, load_best_weights
 from src.utils.builder import (
     build_trainer,
     build_multi_datamodule, build_image_datamodule, build_tabular_datamodule,
@@ -43,31 +43,14 @@ def main(cfg: DictConfig):
     # build_module charge déjà un ckpt si cfg.model.<modality>.ckpt_path est défini.
     datamodule = build_datamodule(cfg, modality)
     ltg_module = build_module(cfg, modality, datamodule)
-    
 
-
-    
     trainer.fit(ltg_module, datamodule=datamodule)
 
-
     # ---------------------------------------------------------------- IMPUTE
-    # On impute avec les poids entraînés (en mémoire). Pour forcer le meilleur
-    # checkpoint plutôt que la dernière époque, ajoute ckpt_path="best" si ta
-    # fonction impute_dataframe le transmet à trainer.predict.
-    datamodule.setup("predict")
-    result = impute_dataframe(
-        datamodule, ltg_module, trainer,
-        n_mc=100,
-        con_max_std=None,
-        cat_min_agreement=None,
-    )
-
-    results = result if isinstance(result, dict) else {modality: result}
-    for name, df in results.items():
-        df.to_csv(f"{out}/predict_imputation_{name}.csv", index=False)
-        if "confidence" in df.attrs:
-            df.attrs["confidence"].to_csv(f"{out}/confidence_imputation_{name}.csv", index=False)
-        print("Wrote:", f"{out}/predict_imputation_{name}.csv")
+    # Charge les meilleurs poids (best checkpoint) puis impute selon cfg.prediction
+    # (méthode marginal|conditional|none, n_mc, etc. -> config/prediction.yaml).
+    load_best_weights(trainer, ltg_module)
+    impute_from_config(cfg.prediction, datamodule, ltg_module, out, modality, trainer=trainer)
 
 
 if __name__ == "__main__":

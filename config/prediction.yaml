@@ -1,0 +1,12 @@
+prediction:
+  method: marginal        # marginal | conditional | none
+  n_mc: 100               # MC-dropout passes (marginal ~100 ; conditional ~10 is enough)
+
+  # --- marginal only : reject low-confidence imputations (null = keep everything) ---
+  con_max_std: null       # drop a continuous cell if its MC std exceeds this
+  cat_min_agreement: null # drop a categorical cell if its MC agreement is below this
+
+  # --- conditional only ---
+  modality: tabular    # which head drives the greedy loop (multimodal|image|tabular)
+  commit_per_iter: 2      # cells committed per row per pass (higher = faster, less conditional)
+  batch_size: null        # null -> use data.dataset.batch_size

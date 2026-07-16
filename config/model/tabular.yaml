@@ -6,4 +6,4 @@ tabular:
     drop_rate: 0.1
     n_transformer_blocks: 4
 
-  ckpt_path: # runs/larve/tabular/new_way_1/checkpoints/best-epoch=898.ckpt
+  ckpt_path: runs/larve/20_fold_corr/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt

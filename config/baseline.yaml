@@ -1,8 +1,12 @@
+hydra:
+  run:
+    dir: runs/larve/20_fold_presence
+
 raw_path: raw/larve/full_with_images_species_level.csv
-mask_template: datasets/larve/20_fold_spceies_level/test_mask_fold_{fold}.csv
-out_root: runs/larve/20_fold_spceies_level        # -> {out_root}/{method}/fold_{fold}/...
+mask_template: datasets/larve/20_fold_presence/test_mask_fold_{fold}.csv
+out_root: runs/larve/20_fold_presence        # -> {out_root}/{method}/fold_{fold}/...
 n_folds: 20
-methods: [taxonomic] #missforest, mice, knn, 
+methods: [missforest,taxonomic] #missforest, mice, knn, 
 n_estimators: 200      # missforest : plus d'arbres = plus stable
 max_iter: 10           # missforest & mice
 n_neighbors: 10        # knn
