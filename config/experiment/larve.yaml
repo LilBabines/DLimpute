@@ -2,8 +2,8 @@
 
 data:
   dataset:
-    data_frame_path: datasets/larve/20_fold_corr
-    dir_image_path: datasets/larve/database_impute/images_pt
+    data_frame_path: datasets/larve/img_pt.csv
+    dir_image_path: raw/larve/images_pt
     cpm_aug: 0.5
     unif_aug_p: 0.5
     unif_aug_ratio: 0.2
@@ -18,9 +18,9 @@ data:
 
 model:
   tabular:
-    ckpt_path: runs/larve/20_fold_corr/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
+    ckpt_path: # runs/larve/20_fold_corr/tabular/fold_${hydra:job.num}/checkpoints/best.ckpt
   image :
-    ckpt_path: runs/larve/20_fold_corr/image/fold_${hydra:job.num}/checkpoints/best.ckpt
+    ckpt_path: # runs/larve/20_fold_corr/image/fold_${hydra:job.num}/checkpoints/best.ckpt
   multimodal:
     ckpt_path: # runs/larve/20_fold_spceies_level/multimodal/fold_${hydra:job.num}/checkpoints/last.ckpt
     hprams:
