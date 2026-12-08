@@ -1,4 +1,4 @@
-# Phenofish — Multimodal Tabular Imputation
+# Multimodal Tabular Imputation
 
 Deep-learning framework to impute missing **tabular** values, optionally using **images** via cross-attention.
 
