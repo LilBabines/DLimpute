@@ -15,7 +15,7 @@ Deep-learning framework to impute missing **tabular** values, optionally using *
 ## Installation
 
 ```bash
-git clone https://github.com/LilBabines/Phenofish.git && cd Phenofish
+git clone https://github.com/LilBabines/DLimpute.git && cd DLimpute
 python -m venv venv && source venv/bin/activate     # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
